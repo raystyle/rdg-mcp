@@ -12,8 +12,9 @@ services:
     ports:
       - "8790:5150" # 裁定段首口；容器内 Loco 5150
     environment:
-      # Loco 显式 0.0.0.0（PoC-1 判例：默认 IPv6 回环）
-      - ADDR=0.0.0.0
+      # Loco 绑定变量名是 BINDING（config/development.yaml server.binding
+      # 读它，缺省 localhost 只绑回环——容器外不可达）；ADDR 无效判例
+      - BINDING=0.0.0.0
       - RUST_LOG=debug
       # rustfs 凭据（deploy/env.dev 解密注入；compose env_file 不支持
       # 分层，故用 env_file 全量注入）
