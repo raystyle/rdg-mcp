@@ -60,12 +60,30 @@ impl Hooks for App {
     /// （catch_panic / request_id 等）。`AppContext` 先取共享所有权
     /// （`Arc` 化的各字段随 ctx 整体克隆）再进 `'static` 闭包，
     /// 工具层直接持有 DI 状态。
+    ///
+    /// allowed_hosts：rmcp 缺省只放行回环 Host（防 DNS rebinding）；
+    /// 本服务是尾网远程接入形态，从 env 注入白名单
+    /// （MCP_ALLOWED_HOSTS，逗号分隔；空 = 禁用校验仅限 dev）。
     async fn after_routes(router: AxumRouter, ctx: &AppContext) -> Result<AxumRouter> {
         let ctx = std::sync::Arc::new(ctx.clone());
+        let mut mcp_config = rmcp::transport::streamable_http_server::StreamableHttpServerConfig::default();
+        let allowed = std::env::var("MCP_ALLOWED_HOSTS").unwrap_or_default();
+        if allowed.trim().is_empty() {
+            // dev 容器/测试机：显式关闭 Host 校验（生产必配白名单）
+            mcp_config = mcp_config.disable_allowed_hosts();
+        } else {
+            let hosts: Vec<String> = allowed
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            mcp_config = mcp_config.with_allowed_hosts(hosts);
+        }
         let mcp_service = rmcp::transport::streamable_http_server::StreamableHttpService::new(
             move || Ok(crate::mcp::McpServer::new((*ctx).clone())),
             rmcp::transport::streamable_http_server::session::local::LocalSessionManager::default().into(),
-            rmcp::transport::streamable_http_server::StreamableHttpServerConfig::default(),
+            mcp_config,
         );
         Ok(router.nest_service("/mcp", mcp_service))
     }
