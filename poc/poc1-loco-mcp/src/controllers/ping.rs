@@ -7,7 +7,7 @@ async fn ping() -> Result<Response> {
     format::json(serde_json::json!({
         "app": env!("CARGO_CRATE_NAME"),
         "version": env!("CARGO_PKG_VERSION"),
-        "pong": true,
+        "pong": true, "hot_reload": "v2",
     }))
 }
 
