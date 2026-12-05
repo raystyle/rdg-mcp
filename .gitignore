@@ -8,16 +8,16 @@ Cargo.lock.bak
 .env.*
 !.env.example
 
-# 模型与索引数据（大件本地态）
-models/
+# 模型与索引数据（大件本地态；根级目录，不吞 src/ 同名模块）
+/models/
 *.gguf
-index/
+/index/
 .know-index/
 
-# 数据库与运行时
+# 数据库与运行时（根级目录，不吞 src/data 模块）
 *.sqlite
 *.sqlite3
-data/
+/data/
 
 # 测试与工具缓存
 .rumdl_cache/
