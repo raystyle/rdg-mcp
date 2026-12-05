@@ -17,4 +17,4 @@ RUN mkdir -p /cargo-target && chmod 777 /cargo-target
 WORKDIR /app
 
 # 入口由 compose command 给出（cargo watch -x 'run --bin ... s'）
-CMD ["cargo", "watch", "-q", "-w", "src", "-w", "migration", "-x", "run --bin poc_loco_mcp-cli s"]
+CMD ["cargo", "watch", "-q", "-w", "crates/rdg-app/src", "-w", "crates/rdg-app/migration", "-x", "run --bin rdg-app-cli s"]
