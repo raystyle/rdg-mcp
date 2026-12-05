@@ -1,6 +1,6 @@
 use insta::{assert_debug_snapshot, with_settings};
 use loco_rs::testing::prelude::*;
-use poc_loco_mcp::{app::App, models::users};
+use rdg_app::{app::App, models::users};
 use serial_test::serial;
 
 use super::prepare_data;

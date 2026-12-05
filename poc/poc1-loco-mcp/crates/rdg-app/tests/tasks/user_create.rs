@@ -1,5 +1,5 @@
 use loco_rs::{task, testing::prelude::*};
-use poc_loco_mcp::{app::App, models::users};
+use rdg_app::{app::App, models::users};
 
 use loco_rs::boot::run_task;
 use serial_test::serial;

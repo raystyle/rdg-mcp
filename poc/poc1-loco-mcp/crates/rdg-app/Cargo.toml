@@ -1,0 +1,47 @@
+[package]
+name = "rdg-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Loco application shell — controllers, workers, MCP mount, migrations"
+default-run = "rdg-app-cli"
+
+[[bin]]
+name = "rdg-app-cli"
+path = "src/bin/main.rs"
+required-features = []
+
+[[bin]]
+name = "tool"
+path = "src/bin/tool.rs"
+required-features = []
+
+[dependencies]
+rdg-types = { workspace = true }
+rdg-core = { workspace = true }
+loco-rs = { workspace = true, features = ["auth", "cli", "with-db", "cache_inmem", "worker", "db-sqlite", "compression", "generators", "mailer", "storage_aws_s3"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+axum = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+regex = { workspace = true }
+rmcp = { workspace = true }
+sea-orm = { workspace = true }
+chrono = { workspace = true }
+validator = { workspace = true }
+uuid = { workspace = true }
+ts-rs = { workspace = true }
+include_dir = { workspace = true }
+migration = { path = "migration" }
+
+[dev-dependencies]
+loco-rs = { workspace = true, features = ["testing-core"] }
+serial_test = "3.1.1"
+insta = { version = "1.34", features = ["filters"] }
+
+# [lints.rust]（missing_docs deny 待脚手架稳定后启用——生成代码尚无文档）
+[lints.rust]
+# missing_docs = "deny"（暂缓）
