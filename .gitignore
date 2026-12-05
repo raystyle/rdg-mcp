@@ -1,0 +1,32 @@
+# Rust
+target/
+*.rustdbg
+Cargo.lock.bak
+
+# 环境与秘密（不进 git）
+.env
+.env.*
+!.env.example
+
+# 模型与索引数据（大件本地态）
+models/
+*.gguf
+index/
+.know-index/
+
+# 数据库与运行时
+*.sqlite
+*.sqlite3
+data/
+
+# 测试与工具缓存
+.rumdl_cache/
+.instal-cache/
+
+# IDE / OS
+.idea/
+.vscode/
+Thumbs.db
+
+# Claude Code 本地运行态（cache/hook 状态，非仓内容）
+.claude/state/
