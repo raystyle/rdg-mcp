@@ -108,3 +108,13 @@ auth:
     # `from:` is one of Bearer, Cookie, Query. Cookie and Query also take a
     # `name:`. A YAML list of these tries each in order and uses the first
     # that yields a token. See https://loco.rs/docs/how-to/jwt-locations
+
+# rustfs S3（ccoe 资源裁定：lan-linux2:9000 桶 rdg-mcp-data；
+# 凭据经 env（deploy/env.dev sops 注入）不进配置文件）
+storage:
+  driver: Aws
+  bucket: rdg-mcp-data
+  region: us-east-1
+  endpoint: http://lan-linux2:9000
+  access_key_id: <%= get_env(name="AWS_ACCESS_KEY_ID", default="") %>
+  secret_access_key: <%= get_env(name="AWS_SECRET_ACCESS_KEY", default="") %>
