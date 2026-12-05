@@ -25,6 +25,8 @@ tracing = { version = "0.1" }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 regex = { version = "1.11" }
 migration = { path = "migration" }
+# MCP server: rmcp 官方 Rust SDK（servo-fetch 同款 transport 组合 + macros 工具宏）
+rmcp = { version = "3.11", features = ["server", "transport-streamable-http-server", "macros"] }
 sea-orm = { version = "2.0", features = [
   "sqlx-sqlite",
   "runtime-tokio-rustls",

@@ -4,6 +4,7 @@ pub mod data;
 pub mod dtos;
 pub mod initializers;
 pub mod mailers;
+pub mod mcp;
 pub mod models;
 pub mod tasks;
 pub mod views;

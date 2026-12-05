@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use axum::Router as AxumRouter;
 use loco_rs::{
     app::{AppContext, Hooks, Initializer},
     bgworker::{BackgroundWorker, Queue},
@@ -48,6 +49,24 @@ impl Hooks for App {
     fn routes(_ctx: &AppContext) -> AppRoutes {
         AppRoutes::with_default_routes() // controller routes below
             .add_route(controllers::auth::routes())
+            .add_route(controllers::ping::routes())
+    }
+
+    /// PoC-1 核心实验体：把 rmcp Streamable HTTP MCP 服务 nest 到 `/mcp`。
+    ///
+    /// 此钩子在 Loco 全部路由构建之后调用，返回的 Router 继续走
+    /// Loco 的中间件装配（LIFO）——MCP 面因此共享进程级中间件
+    /// （catch_panic / request_id 等）。`AppContext` 先取共享所有权
+    /// （`Arc` 化的各字段随 ctx 整体克隆）再进 `'static` 闭包，
+    /// 工具层直接持有 DI 状态。
+    async fn after_routes(router: AxumRouter, ctx: &AppContext) -> Result<AxumRouter> {
+        let ctx = std::sync::Arc::new(ctx.clone());
+        let mcp_service = rmcp::transport::streamable_http_server::StreamableHttpService::new(
+            move || Ok(crate::mcp::McpServer::new((*ctx).clone())),
+            rmcp::transport::streamable_http_server::session::local::LocalSessionManager::default().into(),
+            rmcp::transport::streamable_http_server::StreamableHttpServerConfig::default(),
+        );
+        Ok(router.nest_service("/mcp", mcp_service))
     }
     async fn connect_workers(ctx: &AppContext, queue: &Queue) -> Result<()> {
         queue.register(DownloadWorker::build(ctx)).await?;
