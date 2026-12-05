@@ -17,4 +17,6 @@ RUN mkdir -p /cargo-target && chmod 777 /cargo-target
 WORKDIR /app
 
 # 入口由 compose command 给出（cargo watch -x 'run --bin ... s'）
-CMD ["cargo", "watch", "-q", "-w", "crates/rdg-app/src", "-w", "crates/rdg-app/migration", "-x", "run --bin rdg-app-cli s"]
+# workspace 后 Loco 的 config/ 发现根 = CWD：在 rdg-app crate 目录里跑
+# （cargo run -p 从工作区根跑，但 Loco 找 ./config —— 故 cd 进 crate）
+CMD ["cargo", "watch", "-q", "-w", "crates/rdg-app/src", "-w", "crates/rdg-app/migration", "-w", "crates/rdg-app/config", "-x", "cd crates/rdg-app && cargo run --bin rdg-app-cli s"]
