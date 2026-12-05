@@ -112,7 +112,7 @@ auth:
 # rustfs S3（ccoe 资源裁定：lan-linux2:9000 桶 rdg-mcp-data；
 # 凭据经 env（deploy/env.dev sops 注入）不进配置文件）
 storage:
-  driver: Aws
+  kind: Aws
   bucket: rdg-mcp-data
   region: us-east-1
   endpoint: http://lan-linux2:9000
