@@ -1,0 +1,34 @@
+# rdg-mcp 开发回路 compose（lan-linux 部署测试机）
+# 资源裁定（rdg-mcp-infra 频道）：端口段 8790-8799、
+# rustfs http://lan-linux2:9000 桶 rdg-mcp-data。
+# env.dev 由 sops 解密生成（gitignored，勿提交）。
+services:
+  rdg-dev:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.dev
+    image: rdg-mcp:dev
+    container_name: rdg-mcp-dev
+    ports:
+      - "8790:5150" # 裁定段首口；容器内 Loco 5150
+    environment:
+      # Loco 显式 0.0.0.0（PoC-1 判例：默认 IPv6 回环）
+      - ADDR=0.0.0.0
+      - RUST_LOG=debug
+      # rustfs 凭据（deploy/env.dev 解密注入；compose env_file 不支持
+      # 分层，故用 env_file 全量注入）
+      # 见下方 env_file 指令
+    env_file:
+      - env.dev
+    volumes:
+      # 源码 bind mount（宿主 git 仓 → 容器工作区）
+      - ../:/app
+      # target 独立 named volume：Linux 原生 FS，增量编译缓存可持久
+      - rdg-cargo-target:/cargo-target
+      # SQLite 数据与 Loco 本地态
+      - rdg-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  rdg-cargo-target:
+  rdg-data:

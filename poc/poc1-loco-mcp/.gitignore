@@ -17,3 +17,5 @@ target/
 
 *.sqlite
 *.sqlite-*
+# deploy 凭据注入件（sops 解密生成，勿提交）
+deploy/env.dev
