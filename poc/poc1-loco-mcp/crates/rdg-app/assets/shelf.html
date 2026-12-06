@@ -154,11 +154,17 @@
   .kv dd a { color: var(--accent); text-decoration: none; }
   #d-abstract { font-size: 12px; line-height: 1.7; color: #c5c9d0; padding: 0 16px 12px; }
 
-  /* ===== 阅读器（沉浸） ===== */
-  #overlay {
-    display: none; position: fixed; inset: 0; z-index: 100; background: var(--bg);
+  /* ===== 阅读器（视图态——Zotero tab 形，非模态跳转） ===== */
+  /* grid 面积切换：body.reading 时 list+detail 让位给 reader */
+  body.reading {
+    grid-template-areas: "top top top" "left reader reader";
   }
-  #overlay.open { display: flex; flex-direction: column; }
+  body.reading #list, body.reading #detail { display: none; }
+  #reader {
+    display: none; grid-area: reader; flex-direction: column;
+    overflow: hidden; background: var(--bg);
+  }
+  body.reading #reader { display: flex; }
   #r-bar {
     display: flex; align-items: center; gap: 10px; padding: 10px 24px;
     border-bottom: 1px solid var(--border); background: var(--panel);
@@ -178,7 +184,7 @@
   }
   #r-body.loading { color: var(--dim); font-style: italic; }
   #r-pager {
-    position: fixed; bottom: 0; left: 0; right: 0; height: 44px;
+    height: 44px; flex: none;
     background: rgba(34,38,46,.95); backdrop-filter: blur(8px);
     display: flex; align-items: center; justify-content: center; gap: 16px;
     border-top: 1px solid var(--border);
@@ -239,9 +245,9 @@
 </div>
 <div id="detail"><div class="placeholder">选择一条资料查看详情</div></div>
 
-<div id="overlay">
+<div id="reader">
   <div id="r-bar">
-    <button id="r-back">←</button>
+    <button id="r-back" title="返回列表">← 返回</button>
     <span class="r-title" id="r-title"></span>
     <button id="r-copy" title="复制 MCP 引用">❝</button>
   </div>
@@ -387,7 +393,7 @@ let foliateView = null;
 
 async function openReader(b) {
   $('r-title').textContent = disp(b);
-  $('overlay').classList.add('open');
+  document.body.classList.add('reading');
   const body = $('r-body');
   const isPdf = /\.pdf$/i.test(b.filename);
   const isFoliate = FOLIATE_EXTS.test(b.filename);
@@ -463,11 +469,11 @@ function updPager() {
 }
 $('pg-prev').onclick = () => { if (rPage>0) { rPage--; $('r-body').textContent = rPages[rPage]; updPager(); } };
 $('pg-next').onclick = () => { if (rPage<rPages.length-1) { rPage++; $('r-body').textContent = rPages[rPage]; updPager(); } };
-$('r-back').onclick = () => $('overlay').classList.remove('open');
+$('r-back').onclick = () => { document.body.classList.remove('reading'); foliateTeardown(); };
 $('r-copy').onclick = () => navigator.clipboard?.writeText(`@rdg://doc/${sel?.filename||''}`);
 document.addEventListener('keydown', e => {
-  if (!$('overlay').classList.contains('open')) return;
-  if (e.key === 'Escape') $('overlay').classList.remove('open');
+  if (!document.body.classList.contains('reading')) return;
+  if (e.key === 'Escape') { document.body.classList.remove('reading'); foliateTeardown(); }
   if (e.key === 'ArrowLeft' || e.key === 'PageUp') $('pg-prev').click();
   if (e.key === 'ArrowRight' || e.key === 'PageDown') $('pg-next').click();
 });
