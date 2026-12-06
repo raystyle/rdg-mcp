@@ -2,7 +2,6 @@
 //! 一条龙管线的执行体；MCP download_and_ingest 入队，ingest_status 查进度。
 
 use loco_rs::prelude::*;
-use rdg_core::search::SearchIndex as _;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;

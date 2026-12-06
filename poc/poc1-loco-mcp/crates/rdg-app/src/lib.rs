@@ -7,5 +7,6 @@ pub mod mailers;
 pub mod mcp;
 pub mod models;
 pub mod tasks;
+pub mod telemetry;
 pub mod views;
 pub mod workers;

@@ -42,6 +42,21 @@ impl Hooks for App {
         create_app::<Self, Migrator>(mode, environment, config).await
     }
 
+    /// PoC-9：OTLP 遥测。endpoint 已配（grant 注入 OTEL_EXPORTER_OTLP_*）
+    /// 时接管 tracing 组装（stdout + OTLP logs 桥），否则回落 Loco 缺省。
+    fn init_logger(ctx: &AppContext) -> Result<bool> {
+        if std::env::var_os("OTEL_EXPORTER_OTLP_ENDPOINT").is_some() {
+            crate::telemetry::init::<Self>(ctx)?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    async fn on_shutdown(_ctx: &AppContext) {
+        crate::telemetry::shutdown();
+    }
+
     /// PoC-7：lancedb 引擎（S3 解耦）挂 SharedStore（MCP 工具经
     /// AppContext 访问）。索引开在 s3://rdg-mcp-data/index——
     /// 与文档本体同数据面，容器重启不丢。

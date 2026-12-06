@@ -6,6 +6,8 @@
 
 use loco_rs::app::AppContext;
 use loco_rs::bgworker::BackgroundWorker as _;
+use opentelemetry::trace::{Span, Status, Tracer as _};
+use opentelemetry::KeyValue;
 use rdg_core::search::lance as lance_engine;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
@@ -17,6 +19,36 @@ use serde::Deserialize;
 #[derive(Clone)]
 pub struct McpServer {
     ctx: AppContext,
+}
+
+/// 工具调用 span 守卫（PoC-9 traces 面）：遥测未启用时全局 tracer 是
+/// Noop（`set_tracer_provider` 未调），BoxedSpan 天然零开销——无需分支。
+/// 一次调用一个 span——工具名 = span 名 + mcp.tool 属性；
+/// Drop 时自动 end（异步路径不漏）；错误面用 `mark_error` 显式记。
+struct ToolSpan {
+    span: opentelemetry::global::BoxedSpan,
+}
+
+impl ToolSpan {
+    fn start(tool: &'static str) -> Self {
+        let tracer = opentelemetry::global::tracer("rdg-mcp/mcp");
+        let span = tracer
+            .span_builder(tool)
+            .with_kind(opentelemetry::trace::SpanKind::Internal)
+            .with_attributes([KeyValue::new("mcp.tool", tool)])
+            .start(&tracer);
+        Self { span }
+    }
+
+    fn mark_error(&mut self, msg: &str) {
+        self.span.set_status(Status::error(msg.to_string()));
+    }
+}
+
+impl Drop for ToolSpan {
+    fn drop(&mut self) {
+        self.span.end();
+    }
 }
 
 impl McpServer {
@@ -123,6 +155,7 @@ impl McpServer {
         &self,
         Parameters(args): Parameters<IngestArgs>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let mut _span = ToolSpan::start("ingest_text");
         let id = if args.id.trim().is_empty() {
             format!("chunk-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0))
         } else {
@@ -154,12 +187,18 @@ impl McpServer {
                     .unwrap_or_default(),
                 ),
             ])),
-            Some(Err(err)) => Ok(CallToolResult::error(vec![
-                rmcp::model::ContentBlock::text(format!("ingest failed: {err}")),
-            ])),
-            None => Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
-                "search engine not initialized".to_string(),
-            )])),
+            Some(Err(err)) => {
+                _span.mark_error(&err.to_string());
+                Ok(CallToolResult::error(vec![
+                    rmcp::model::ContentBlock::text(format!("ingest failed: {err}")),
+                ]))
+            }
+            None => {
+                _span.mark_error("search engine not initialized");
+                Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                    "search engine not initialized".to_string(),
+                )]))
+            }
         }
     }
 
@@ -169,6 +208,7 @@ impl McpServer {
         &self,
         Parameters(args): Parameters<SearchArgs>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let mut _span = ToolSpan::start("search_content");
         let top_k = args.top_k.unwrap_or(10);
         let mode = args.mode.as_deref().unwrap_or("auto");
         let query = &args.query;
@@ -192,16 +232,21 @@ impl McpServer {
         let hits = match result {
             Some(Ok(h)) => h,
             Some(Err(err)) => {
+                _span.mark_error(&err.to_string());
                 return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
                     format!("search failed: {err}"),
                 )]))
             }
             None => {
+                _span.mark_error("search engine not initialized");
                 return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
                     "search engine not initialized".to_string(),
                 )]))
             }
         };
+        _span
+            .span
+            .add_event("hits".to_string(), vec![KeyValue::new("count", hits.len() as i64)]);
         let payload = serde_json::json!({
             "mode": mode,
             "count": hits.len(),
@@ -218,7 +263,9 @@ impl McpServer {
         &self,
         Parameters(args): Parameters<DownloadIngestArgs>,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let mut _span = ToolSpan::start("download_and_ingest");
         if !args.url.starts_with("http://") && !args.url.starts_with("https://") {
+            _span.mark_error("url must be http/https direct link");
             return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
                 "url must be http/https direct link".to_string(),
             )]));

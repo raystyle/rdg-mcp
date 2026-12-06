@@ -3,7 +3,6 @@
 
 use axum::body::Bytes;
 use loco_rs::prelude::*;
-use rdg_core::search::SearchIndex as _;
 use std::path::Path;
 
 /// 单文件上传上限（与 fetch 一致）。
