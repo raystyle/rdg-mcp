@@ -9,7 +9,11 @@ while IFS= read -r f; do
   n=$((n+1))
   name=$(basename "$f")
   echo "[$n] $name"
-  if curl -s -m 600 -X POST "$HOST/api/upload" -F "file=@$f" > /tmp/bu.json 2>&1; then
+  # 判例：路径含括号/空格时 curl -F "file=@$f" 解析炸（exit 26）——
+  # 先拷安全名（保留扩展名）再传
+  safe="/tmp/rdg-batch-$n.pdf"
+  cp "$f" "$safe" || { fail=$((fail+1)); echo "    cp fail"; continue; }
+  if curl -s -m 600 -X POST "$HOST/api/upload" -F "file=@$safe" > /tmp/bu.json 2>&1; then
     if grep -q '"uploaded"' /tmp/bu.json; then
       ok=$((ok+1)); echo "    ok: $(head -c 150 /tmp/bu.json)"
     else
@@ -18,5 +22,6 @@ while IFS= read -r f; do
   else
     fail=$((fail+1)); echo "    http fail"
   fi
+  rm -f "$safe"
 done < "$LIST"
 echo "=== ok=$ok fail=$fail ==="
