@@ -134,6 +134,7 @@ impl Hooks for App {
         tasks.register(tasks::lance_status::LanceStatus);
         tasks.register(tasks::entries_title_backfill::EntriesTitleBackfill);
         tasks.register(tasks::entries_sync::EntriesSyncFromS3);
+        tasks.register(tasks::entries_rename_ebook::EntriesRenameMap);
         tasks.register(tasks::user_create::UserCreate);
         tasks.register(tasks::user_delete::UserDelete);
     }
