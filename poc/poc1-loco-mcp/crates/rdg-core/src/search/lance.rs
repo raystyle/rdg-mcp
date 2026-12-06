@@ -188,6 +188,30 @@ pub async fn count(table: &LanceTable) -> Result<usize, String> {
         .map_err(|e| e.to_string())
 }
 
+/// 全表 id 列（entries 对账回填用——前缀聚合 chunk 计数）。
+pub async fn all_ids(table: &LanceTable) -> Result<Vec<String>, String> {
+    use futures::TryStreamExt as _;
+    let stream = table
+        .query()
+        .select(lancedb::query::Select::Columns(vec!["id".to_string()]))
+        .execute()
+        .await
+        .map_err(|e| format!("lance all_ids query: {e}"))?;
+    let batches: Vec<arrow::array::RecordBatch> =
+        stream.try_collect().await.map_err(|e| e.to_string())?;
+    let mut ids = Vec::new();
+    for batch in &batches {
+        if let Some(col) = batch.column_by_name("id") {
+            if let Some(arr) = col.as_any().downcast_ref::<StringArray>() {
+                for i in 0..arr.len() {
+                    ids.push(arr.value(i).to_string());
+                }
+            }
+        }
+    }
+    Ok(ids)
+}
+
 fn hits_from_batch(batch: &RecordBatch, matched: &str) -> Vec<SearchHit> {
     let ids = batch
         .column_by_name("id")

@@ -133,6 +133,7 @@ impl Hooks for App {
         // tasks-inject (do not remove)
         tasks.register(tasks::lance_status::LanceStatus);
         tasks.register(tasks::entries_title_backfill::EntriesTitleBackfill);
+        tasks.register(tasks::entries_sync::EntriesSyncFromS3);
         tasks.register(tasks::user_create::UserCreate);
         tasks.register(tasks::user_delete::UserDelete);
     }
