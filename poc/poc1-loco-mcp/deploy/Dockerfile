@@ -28,10 +28,11 @@ RUN --mount=type=cache,target=/build/target \
     --mount=type=cache,target=/usr/local/cargo/registry \
     cargo chef cook --release --recipe-path recipe.json
 COPY . .
-# 业务层：cache mount 不进镜像，产物显式 cp 出
+# 业务层：cache mount 不进镜像，产物显式 cp 出（/out 先建）
 RUN --mount=type=cache,target=/build/target \
     --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo build --release -p rdg-app \
+    mkdir -p /out \
+    && cargo build --release -p rdg-app \
     && cp target/release/rdg-app-cli /out/rdg-app-cli
 
 # ---- runtime ----
