@@ -1,6 +1,8 @@
 # 开发容器：热加载增量编译回路（非发布镜像）
 # 用途：deploy/docker-compose.dev.yml；宿主改代码 → 容器内 cargo-watch 重启
-FROM rust:1.94-bookworm
+# 判例（同生产 Dockerfile）：ort 预编译 ONNX 二进制须 glibc 2.38+
+# （bookworm 2.36 链接炸 __isoc23_*）——trixie 基。
+FROM rust:1.94-trixie
 
 # 系统依赖：sqlite 编译 + 常用工具；ca-certificates 走 Tailscale HTTPS。
 # 判例：Debian 12 apt 的 protoc 3.21 编 lance 报 empty.proto not found
