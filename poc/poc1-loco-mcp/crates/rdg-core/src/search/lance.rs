@@ -137,21 +137,26 @@ pub async fn add_rows(
         .add(BatchIter::new(schema(), vec![batch]))
         .execute()
         .await
-        .map(|_| ())
-        .map_err(|e| format!("lance add: {e}"))
+        .map_err(|e| format!("lance add: {e}"))?;
+    // 判例：lance FTS 是静态倒排索引——add 不自动更新，写后重建
+    // （replace(true) 原子换；万级 chunk 重建秒级，批量场景可改为任务化）
+    ensure_fts_index(table).await
 }
 
-/// 建 FTS 索引（幂等）。
+/// 建 FTS 索引（幂等，名字 text_idx）。
 pub async fn ensure_fts_index(table: &LanceTable) -> Result<(), String> {
-    let indices = table.list_indices().await.map_err(|e| e.to_string())?;
-    if indices.iter().any(|i| i.name == "text_idx") {
-        return Ok(());
-    }
+    ensure_fts_index_named(table).await
+}
+
+/// 强制重建 FTS 索引（drop 旧的再建——add 后倒排索引不自动更新，判例）。
+pub async fn ensure_fts_index_named(table: &LanceTable) -> Result<(), String> {
+    let _ = table.drop_index("text_idx").await;
     table
         .create_index(&["text"], lancedb::index::Index::FTS(FtsIndexBuilder::default()))
+        .replace(true)
         .execute()
         .await
-        .map_err(|e| format!("lance fts index: {e}"))
+        .map_err(|e| format!("lance fts index rebuild: {e}"))
 }
 
 /// 行数。
