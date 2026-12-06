@@ -28,15 +28,26 @@ pub async fn ingest_bytes(
     let chunks = rdg_core::extract::chunk_text(&text, 2000);
     let n = ctx
         .shared_store
-        .get_ref::<std::sync::Mutex<rdg_core::search::SqliteIndex>>()
+        .get_ref::<std::sync::Mutex<rdg_core::search::engine::Engine>>()
         .map(|guard| {
-            let mut idx = guard.lock().unwrap_or_else(|p| p.into_inner());
-            for (i, chunk) in chunks.iter().enumerate() {
-                let id = format!("{filename}#{i}");
-                let emb = rdg_core::search::fake_embedding(chunk, 64);
-                idx.add(&id, chunk, Some(&emb));
-            }
-            chunks.len()
+            let engine = guard.lock().unwrap_or_else(|p| p.into_inner());
+            let rows: Vec<(String, Vec<f32>, String)> = chunks
+                .iter()
+                .enumerate()
+                .map(|(i, chunk)| {
+                    (
+                        format!("{filename}#{i}"),
+                        rdg_core::search::fake_embedding(chunk, 64),
+                        chunk.clone(),
+                    )
+                })
+                .collect();
+            futures::executor::block_on(rdg_core::search::lance::add_rows(
+                &engine.table,
+                rows,
+            ))
+            .map(|_| chunks.len())
+            .unwrap_or(0)
         })
         .unwrap_or(0);
     Ok((key, n))

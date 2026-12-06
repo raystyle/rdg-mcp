@@ -48,3 +48,10 @@ harness-call trace          # 意图轨迹（按需）
 - 自建 hooks / lint 脚本 / statusline——统一 harness-plugins 插件面
 - 提交 .env / 模型 / 索引数据 / target
 - 未经指示推远端
+
+## 构建环境判例（lancedb 引入后）
+
+- **PROTOC 必须显式设**：lance 家族 build.rs 要 protoc；
+  本机 `PROTOC=D:/agent-runtime/winget/packages/Google.Protobuf_Microsoft.Winget.Source_8wekyb3d8bbwe/bin/protoc.exe`
+  （Windows 侧构建前 export；容器侧 Debian 需 apt install protobuf-compiler）
+- rust-toolchain 钉 1.94.1（loco MSRV）；lancedb 0.21.3 走 arrow 55 线

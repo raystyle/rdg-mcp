@@ -1,17 +1,18 @@
-//! PoC-1 MCP 面：rmcp ServerHandler 工具集，持有 Loco `AppContext`
-//! 证明 DI 状态桥接成立（工具能读到应用的 db/environment/config）。
+//! rdg-app MCP 面：rmcp ServerHandler 工具集，持有 Loco `AppContext`。
+//! PoC-7：检索引擎换 lancedb（S3 解耦），工具面行为不变。
 //!
 //! 挂载方式见 `app.rs` 的 `Hooks::after_routes`：
 //! `StreamableHttpService` nest 到 `/mcp`，与 Web/REST 路由同进程共存。
 
 use loco_rs::app::AppContext;
 use loco_rs::bgworker::BackgroundWorker as _;
-use rdg_core::search::SearchIndex as _;
+use rdg_core::search::lance as lance_engine;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
 use rmcp::schemars;
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use serde::Deserialize;
+
 /// MCP server：一个会话一个实例，持有 Loco 应用上下文的克隆。
 #[derive(Clone)]
 pub struct McpServer {
@@ -23,18 +24,24 @@ impl McpServer {
         Self { ctx }
     }
 
-    /// 持锁执行闭包（索引挂 SharedStore 的 Mutex 里）。
-    fn with_index<T>(&self, f: impl FnOnce(&mut rdg_core::search::SqliteIndex) -> T) -> Option<T> {
+    /// 持锁执行闭包（lancedb 引擎挂 SharedStore 的 Mutex 里）。
+    fn with_engine<T>(
+        &self,
+        f: impl FnOnce(&rdg_core::search::engine::Engine) -> T,
+    ) -> Option<T> {
         let guard = self
             .ctx
             .shared_store
-            .get_ref::<std::sync::Mutex<rdg_core::search::SqliteIndex>>()?;
-        let mut idx = guard.lock().unwrap_or_else(|p| p.into_inner());
-        Some(f(&mut idx))
+            .get_ref::<std::sync::Mutex<rdg_core::search::engine::Engine>>()?;
+        let engine = guard.lock().unwrap_or_else(|p| p.into_inner());
+        Some(f(&engine))
     }
 
-    fn index_len(&self) -> usize {
-        self.with_index(|idx| idx.len()).unwrap_or(0)
+    /// 引擎是否就位（未就位 = 启动时连接失败）。
+    fn engine_ready(&self) -> bool {
+        self.ctx
+            .shared_store
+            .contains::<std::sync::Mutex<rdg_core::search::engine::Engine>>()
     }
 }
 
@@ -77,22 +84,33 @@ pub struct DownloadIngestArgs {
 
 #[tool_router]
 impl McpServer {
-    /// 应用与桥接状态：读 AppContext 的 environment / db / 队列与缓存状态。
-    #[tool(description = "Get rdg-mcp app status: environment, database connectivity, index size, queue state.")]
+    /// 应用与桥接状态。
+    #[tool(description = "Get rdg-mcp app status: environment, database connectivity, index size, search engine state.")]
     async fn get_status(&self) -> Result<CallToolResult, rmcp::ErrorData> {
         let db_ok = self.ctx.db.ping().await.is_ok();
         let has_queue = self.ctx.queue_provider.is_some();
-        let index_len = self.index_len();
+        let engine = self.engine_ready();
+        let index_chunks = if engine {
+            self.with_engine(|e| {
+                futures::executor::block_on(lance_engine::count(&e.table)).unwrap_or(0)
+            })
+            .unwrap_or(0)
+        } else {
+            0
+        };
         let payload = serde_json::json!({
             "app": env!("CARGO_CRATE_NAME"),
             "version": env!("CARGO_PKG_VERSION"),
             "environment": self.ctx.environment.to_string(),
-            "index_chunks": index_len,
             "db_connected": db_ok,
             "queue_available": has_queue,
+            "search_engine": if engine { "lancedb" } else { "unavailable" },
+            "index_chunks": index_chunks,
         });
         Ok(CallToolResult::success(vec![
-            rmcp::model::ContentBlock::text(serde_json::to_string_pretty(&payload).unwrap_or_default()),
+            rmcp::model::ContentBlock::text(
+                serde_json::to_string_pretty(&payload).unwrap_or_default(),
+            ),
         ]))
     }
 
@@ -107,8 +125,8 @@ impl McpServer {
         ]))
     }
 
-    /// 文本入库：假嵌入 + FTS 双路索引（PoC-4 管线验证）。
-    #[tool(description = "Ingest a text chunk into the search index (keyword + vector). Returns the chunk id and index size.")]
+    /// 文本入库：假嵌入 + FTS 双路索引（lancedb）。
+    #[tool(description = "Ingest a text chunk into the search index (vector + FTS in lancedb on S3). Returns the chunk id and index size.")]
     async fn ingest_text(
         &self,
         Parameters(args): Parameters<IngestArgs>,
@@ -119,27 +137,36 @@ impl McpServer {
             args.id
         };
         let embedding = rdg_core::search::fake_embedding(&args.text, 64);
-        let (stored_id, total) = match self.with_index(|idx| {
-            idx.add(&id, &args.text, Some(&embedding));
-            (id.clone(), idx.len())
-        }) {
-            Some(v) => v,
-            None => {
-                return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
-                    "index not initialized".to_string(),
-                )]))
-            }
-        };
-        Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
-            serde_json::to_string_pretty(&serde_json::json!({
-                "ingested": stored_id,
-                "index_chunks": total,
-            }))
-            .unwrap_or_default(),
-        )]))
+        let result = self.with_engine(|e| {
+            futures::executor::block_on(async {
+                lance_engine::add_rows(
+                    &e.table,
+                    vec![(id.clone(), embedding, args.text.clone())],
+                )
+                .await?;
+                lance_engine::count(&e.table).await
+            })
+        });
+        match result {
+            Some(Ok(total)) => Ok(CallToolResult::success(vec![
+                rmcp::model::ContentBlock::text(
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "ingested": id,
+                        "index_chunks": total,
+                    }))
+                    .unwrap_or_default(),
+                ),
+            ])),
+            Some(Err(err)) => Ok(CallToolResult::error(vec![
+                rmcp::model::ContentBlock::text(format!("ingest failed: {err}")),
+            ])),
+            None => Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                "search engine not initialized".to_string(),
+            )])),
+        }
     }
 
-    /// 混合检索：auto/keyword/vector/hybrid 四模式（PoC-4 检索内核验证）。
+    /// 混合检索：auto/keyword/vector/hybrid 四模式（lancedb S3）。
     #[tool(description = "Search ingested text chunks. Modes: keyword (FTS exact), vector (semantic cosine), hybrid (RRF fused, default via auto). Returns hits with id/text/score.")]
     async fn search_content(
         &self,
@@ -149,13 +176,31 @@ impl McpServer {
         let mode = args.mode.as_deref().unwrap_or("auto");
         let query = &args.query;
         let embedding = rdg_core::search::fake_embedding(query, 64);
-        let hits = match self.with_index(|idx| match mode {
-            "keyword" => idx.search_keyword(query, top_k),
-            "vector" => idx.search_vector(&embedding, top_k),
-            _ => idx.search_hybrid(query, &embedding, top_k),
-        }) {
-            Some(h) => h,
-            None => Vec::new(),
+        let search_mode = match mode {
+            "keyword" => Some(rdg_core::search::SearchMode::Keyword),
+            "vector" => Some(rdg_core::search::SearchMode::Vector),
+            _ => None, // auto 与 hybrid 同路（两路融合）
+        };
+        let result = self.with_engine(|e| {
+            futures::executor::block_on(async {
+                match search_mode {
+                    Some(m) => lance_engine::search(&e.table, m, query, &embedding, top_k).await,
+                    None => lance_engine::search_hybrid(&e.table, query, &embedding, top_k).await,
+                }
+            })
+        });
+        let hits = match result {
+            Some(Ok(h)) => h,
+            Some(Err(err)) => {
+                return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                    format!("search failed: {err}"),
+                )]))
+            }
+            None => {
+                return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                    "search engine not initialized".to_string(),
+                )]))
+            }
         };
         let payload = serde_json::json!({
             "mode": mode,
@@ -167,8 +212,8 @@ impl McpServer {
         )]))
     }
 
-    /// 下载入库（PoC-5 核心回路）：直链 → S3 留档 → 提取分块 → 索引。
-    #[tool(description = "Download a document URL (txt/md/html), archive it to S3, extract text, chunk and index it. Runs in background; check ingest_status. Returns queued: true.")]
+    /// 下载入库（核心回路）：直链 → S3 留档 → 提取分块 → 索引。
+    #[tool(description = "Download a document URL (txt/md/html/pdf), archive it to S3, extract text, chunk and index it. Runs in background; check ingest_status. Returns queued: true.")]
     async fn download_and_ingest(
         &self,
         Parameters(args): Parameters<DownloadIngestArgs>,
@@ -197,10 +242,18 @@ impl McpServer {
     #[tool(description = "Ingest pipeline stats: completed/failed counts and current index size.")]
     async fn ingest_status(&self) -> Result<CallToolResult, rmcp::ErrorData> {
         let stats = &crate::workers::ingest::INGEST_STATS;
+        let index_chunks = if self.engine_ready() {
+            self.with_engine(|e| {
+                futures::executor::block_on(lance_engine::count(&e.table)).unwrap_or(0)
+            })
+            .unwrap_or(0)
+        } else {
+            0
+        };
         let payload = serde_json::json!({
             "completed": stats.completed.load(std::sync::atomic::Ordering::Relaxed),
             "failed": stats.failed.load(std::sync::atomic::Ordering::Relaxed),
-            "index_chunks": self.index_len(),
+            "index_chunks": index_chunks,
         });
         Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
             serde_json::to_string_pretty(&payload).unwrap_or_default(),
@@ -218,8 +271,9 @@ impl ServerHandler for McpServer {
         )
         .with_server_info(rmcp::model::Implementation::from_build_env())
         .with_instructions(
-            "rdg-mcp PoC-1: Loco x rmcp bridge. Use get_status to verify \
-             AppContext bridging; use echo for a round-trip smoke test."
+            "rdg-mcp: document library MCP. Start with ingest_text or \
+             download_and_ingest to add content, then search_content to \
+             retrieve. get_status shows engine state."
                 .to_string(),
         )
     }

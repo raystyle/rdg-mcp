@@ -13,6 +13,14 @@ tracing = { workspace = true }
 rusqlite = { version = "0.37", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 pdf-extract = "0.12"
+# 检索引擎（PoC-7 裁定：lancedb S3 解耦）：arrow 59 + lance 全家
+# 经 lancedb 传递；对象存储走 object_store
+lancedb = { version = "0.21", default-features = false }
+# lancedb 传递依赖的同族版本（Arrow 类型经此构造批次；llms 判例：
+# 不同版本 arrow 类型不相容）
+arrow = "55"
+arrow-array = "55"
+futures = "0.3"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }

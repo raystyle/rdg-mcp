@@ -42,15 +42,18 @@ impl Hooks for App {
         create_app::<Self, Migrator>(mode, environment, config).await
     }
 
-    /// PoC-4：检索内核挂 SharedStore（MCP 工具经 AppContext 访问）。
+    /// PoC-7：lancedb 引擎（S3 解耦）挂 SharedStore（MCP 工具经
+    /// AppContext 访问）。索引开在 s3://rdg-mcp-data/index——
+    /// 与文档本体同数据面，容器重启不丢。
     async fn after_context(ctx: AppContext) -> Result<AppContext> {
-        match rdg_core::search::SqliteIndex::new() {
-            Ok(index) => {
-                ctx.shared_store
-                    .insert(std::sync::Mutex::new(index));
+        let uri = rdg_core::search::engine::default_uri();
+        match rdg_core::search::engine::open(&uri).await {
+            Ok(engine) => {
+                tracing::info!(%uri, "lancedb engine ready");
+                ctx.shared_store.insert(std::sync::Mutex::new(engine));
             }
             Err(err) => {
-                tracing::warn!(%err, "search index init failed; search tools disabled");
+                tracing::warn!(%err, %uri, "lancedb engine init failed; search tools disabled");
             }
         }
         Ok(ctx)
