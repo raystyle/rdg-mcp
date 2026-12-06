@@ -37,7 +37,8 @@ pub fn extract_text(filename: &str, content_type: &str, bytes: &[u8]) -> Option<
 
 /// PDF 文本层提取：pdf-inspector 布局管线优先（多栏阅读序、needs_ocr
 /// 检出——reader_rs 主引擎），pdf-extract 兜底（内存路径，无临时文件）。
-/// 扫描页（无文本层）如实 None（OCR 渲染位待 hayro 兼容）。
+/// 判例：pdf-inspector Ok 但文本空（解析退化/真扫描件）一律回落
+/// pdf-extract——两路都空才 None（OCR 渲染位待 hayro 兼容）。
 fn extract_pdf(bytes: &[u8]) -> Option<String> {
     let tmp_path = std::env::temp_dir().join(format!(
         "rdg-pdf-{}.pdf",
@@ -61,7 +62,6 @@ fn extract_pdf(bytes: &[u8]) -> Option<String> {
                 if !squeezed.is_empty() {
                     return Some(squeezed);
                 }
-                return None; // 全页 needs_ocr（扫描件）：OCR 渲染位
             }
         }
     }
