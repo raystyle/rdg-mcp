@@ -621,14 +621,78 @@ impl ServerHandler for McpServer {
         rmcp::model::ServerConfig::new(
             rmcp::model::ServerCapabilities::builder()
                 .enable_tools()
+                .enable_resources()
                 .build(),
         )
         .with_server_info(rmcp::model::Implementation::from_build_env())
         .with_instructions(
             "rdg-mcp: document library MCP. Start with ingest_text or \
              download_and_ingest to add content, then search_content to \
-             retrieve. get_status shows engine state."
+             retrieve. get_status shows engine state. The library is also \
+             browsable as resources: rdg://library lists every ingested \
+             document; rdg://doc/<filename> reads one document's \
+             extracted text."
                 .to_string(),
         )
+    }
+
+    /// PoC-15：library 资源面——entries 表即资源清单（分页）。
+    async fn list_resources(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
+        use sea_orm::{EntityTrait, QueryOrder};
+        let entries = crate::models::entries::Entity::find()
+            .order_by_desc(crate::models::entries::Column::Id)
+            .all(&self.ctx.db)
+            .await
+            .unwrap_or_default();
+        let resources: Vec<rmcp::model::Resource> = entries
+            .into_iter()
+            .map(|e| {
+                rmcp::model::Resource::new(
+                    format!("rdg://doc/{}", e.filename),
+                    e.filename.clone(),
+                )
+                .with_description(format!("{} chunks, kind {}", e.chunks, e.kind))
+            })
+            .collect();
+        Ok(rmcp::model::ListResourcesResult {
+            resources,
+            ..Default::default()
+        })
+    }
+
+    /// PoC-15：读单文档——S3 留档原件的字节面（提取文本可检索，
+    /// 原文阅读走 entries.s3_key → storage get）。
+    async fn read_resource(
+        &self,
+        request: rmcp::model::ReadResourceRequestParams,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
+        // uri 形 rdg://doc/<filename>——按 s3_key（ingest/<filename>）取
+        let filename = request
+            .uri
+            .trim_start_matches("rdg://doc/")
+            .to_string();
+        let key = format!("ingest/{filename}");
+        let request_uri = request.uri.clone();
+        let text: String = self
+            .ctx
+            .storage
+            .download(std::path::Path::new(&key))
+            .await
+            .map_err(|e| {
+                rmcp::ErrorData::invalid_params(format!("read {key}: {e}"), None)
+            })?;
+        // PDF 留档是二进制——文本类直读；pdf 读书走提取面
+        //（search_content 命中 chunk）。二进制 lossy 由 String TryFrom 兜。
+        Ok(rmcp::model::ReadResourceResponse::Complete(
+            rmcp::model::ReadResourceResult::new(vec![
+                rmcp::model::ResourceContents::text(text, request_uri)
+                    .with_mime_type("text/plain"),
+            ]),
+        ))
     }
 }
