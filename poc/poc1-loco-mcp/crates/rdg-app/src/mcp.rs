@@ -148,6 +148,24 @@ pub struct ZlibIngestArgs {
     pub reference: String,
 }
 
+/// collect_start 工具参数（PoC-13 后台任务式采集器）。
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CollectStartArgs {
+    /// 采集源：arxiv | llms_txt | github。
+    pub source: String,
+    /// 种子：arxiv 逗号/空白分隔的 id 或 URL 列表；
+    /// llms_txt 的站点 llms.txt URL；github 的仓库地址。
+    pub seed: String,
+}
+
+/// collect_status 工具参数。
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CollectStatusArgs {
+    /// 任务 id（collect_start 返回；0 = 最近任务）。
+    #[serde(default)]
+    pub job_id: i32,
+}
+
 #[tool_router]
 impl McpServer {
     /// 应用与桥接状态。
@@ -380,8 +398,7 @@ impl McpServer {
         )]))
     }
 
-    /// Z-Library 检索（PoC-12b：EAPI 原生协议）。
-    #[tool(description = "Search Z-Library books via native EAPI protocol. Returns id:hash references, titles, authors, year, extension, size. Login: RDG_ZLIB_EMAIL/PASSWORD env or session file; session-expired errors are reported as such.")]
+    /// Z-Library 检索（PoC-12b：EAPI 原生协议）。    #[tool(description = "Search Z-Library books via native EAPI protocol. Returns id:hash references, titles, authors, year, extension, size. Login: RDG_ZLIB_EMAIL/PASSWORD env or session file; session-expired errors are reported as such.")]
     async fn zlib_search(
         &self,
         Parameters(args): Parameters<ZlibSearchArgs>,
@@ -503,6 +520,127 @@ impl McpServer {
         });
         Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
             serde_json::to_string_pretty(&payload).unwrap_or_default(),
+        )]))
+    }
+
+    /// 启动采集任务（PoC-13：后台带状态任务式）。
+    #[tool(description = "Start a background collection job. Sources: arxiv (batch: comma/space separated ids or URLs), llms_txt (site's llms.txt URL — mirrors every linked page), github (repo URL — all its markdown). Returns job_id; poll collect_status. Re-running the same seed is idempotent (s3_key dedup).")]
+    async fn collect_start(
+        &self,
+        Parameters(args): Parameters<CollectStartArgs>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let mut _span = ToolSpan::start("collect_start");
+        let source = args.source.trim().to_ascii_lowercase();
+        let seed = args.seed.trim().to_string();
+        // 种子预检（展开逻辑本地先验，坏种子不入队）
+        match source.as_str() {
+            "arxiv" => {
+                if seed.is_empty() {
+                    _span.mark_error("arxiv seed 为空（id 列表）");
+                    return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                        "arxiv seed: 逗号/空白分隔的 id 或 URL 列表".to_string(),
+                    )]));
+                }
+            }
+            "llms_txt" => {
+                if !seed.starts_with("http") {
+                    _span.mark_error("llms_txt seed 须 URL");
+                    return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                        "llms_txt seed: 站点 llms.txt URL".to_string(),
+                    )]));
+                }
+            }
+            "github" => {
+                if !seed.starts_with("https://github.com/") {
+                    _span.mark_error("github seed 须仓库地址");
+                    return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                        "github seed: https://github.com/owner/repo".to_string(),
+                    )]));
+                }
+            }
+            other => {
+                _span.mark_error(&format!("未知源 {other}"));
+                return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                    format!("source 须 arxiv | llms_txt | github，不是 {other}"),
+                )]));
+            }
+        }
+        // 落任务行 + 派 worker
+        use sea_orm::ActiveModelTrait;
+        let now = chrono::Utc::now();
+        let job = crate::models::collect_jobs::ActiveModel {
+            source: sea_orm::Set(source),
+            seed: sea_orm::Set(seed),
+            status: sea_orm::Set("pending".to_string()),
+            progress: sea_orm::Set(0),
+            total: sea_orm::Set(0),
+            error: sea_orm::Set(None),
+            created_at: sea_orm::Set(now.into()),
+            updated_at: sea_orm::Set(now.into()),
+            ..Default::default()
+        };
+        let job = job
+            .insert(&self.ctx.db)
+            .await
+            .map_err(|e| rmcp::ErrorData::internal_error(format!("job insert: {e}"), None))?;
+        crate::workers::collect::CollectWorker::perform_later(
+            &self.ctx,
+            crate::workers::collect::CollectWorkerArgs { job_id: job.id },
+        )
+        .await
+        .map_err(|e| rmcp::ErrorData::internal_error(format!("enqueue: {e}"), None))?;
+        _span.span.add_event(
+            "job".to_string(),
+            vec![opentelemetry::KeyValue::new("job_id", job.id as i64)],
+        );
+        Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+            serde_json::to_string_pretty(&serde_json::json!({
+                "job_id": job.id,
+                "source": job.source,
+                "status": job.status,
+                "hint": "poll collect_status",
+            }))
+            .unwrap_or_default(),
+        )]))
+    }
+
+    /// 采集任务状态（PoC-13）。
+    #[tool(description = "Get collection job status: source, seed, status (pending/running/done/failed), progress/total, error. job_id 0 = latest job.")]
+    async fn collect_status(
+        &self,
+        Parameters(args): Parameters<CollectStatusArgs>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let mut _span = ToolSpan::start("collect_status");
+        use sea_orm::{EntityTrait, QueryOrder};
+        let job = if args.job_id > 0 {
+            crate::models::collect_jobs::Entity::find_by_id(args.job_id)
+                .one(&self.ctx.db)
+                .await
+                .map_err(|e| rmcp::ErrorData::internal_error(e.to_string(), None))?
+        } else {
+            crate::models::collect_jobs::Entity::find()
+                .order_by_desc(crate::models::collect_jobs::Column::Id)
+                .one(&self.ctx.db)
+                .await
+                .map_err(|e| rmcp::ErrorData::internal_error(e.to_string(), None))?
+        };
+        let Some(job) = job else {
+            _span.mark_error("job not found");
+            return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                format!("job {} 不存在", args.job_id),
+            )]));
+        };
+        Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+            serde_json::to_string_pretty(&serde_json::json!({
+                "job_id": job.id,
+                "source": job.source,
+                "seed": job.seed,
+                "status": job.status,
+                "progress": job.progress,
+                "total": job.total,
+                "error": job.error,
+            }))
+            .unwrap_or_default(),
         )]))
     }
 

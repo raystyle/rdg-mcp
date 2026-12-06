@@ -123,6 +123,7 @@ impl Hooks for App {
     async fn connect_workers(ctx: &AppContext, queue: &Queue) -> Result<()> {
         queue.register(DownloadWorker::build(ctx)).await?;
         queue.register(IngestWorker::build(ctx)).await?;
+        queue.register(crate::workers::collect::CollectWorker::build(ctx)).await?;
         Ok(())
     }
 

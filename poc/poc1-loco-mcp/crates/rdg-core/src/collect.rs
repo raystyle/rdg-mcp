@@ -59,16 +59,51 @@ pub fn arxiv_id(url: &str) -> Option<String> {
     let stripped = rest
         .char_indices()
         .rev()
-        .find(|(i, c)| *c == 'v')
+        .find(|(_, c)| *c == 'v')
         .filter(|(i, _)| rest[*i + 1..].chars().all(|d| d.is_ascii_digit()) && *i > 0)
         .map(|(i, _)| &rest[..i])
         .unwrap_or(rest);
     (!stripped.is_empty()).then(|| stripped.to_string())
 }
 
+/// arxiv 批量：id/URL 列表（逗号/空白分隔混排）→ pdf 直链批。
+/// 每项独立归一（abs/pdf/裸 id 皆可），坏项跳过计入 note。
+pub async fn arxiv_batch(items: &str) -> Result<Collected, String> {
+    let mut urls = Vec::new();
+    let mut bad = 0usize;
+    for token in items.split(|c: char| c == ',' || c.is_whitespace()) {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let id = if token.starts_with("http") {
+            arxiv_id(token)
+        } else {
+            arxiv_id(&format!("https://arxiv.org/abs/{token}"))
+        };
+        match id {
+            Some(id) => urls.push(format!("https://arxiv.org/pdf/{id}")),
+            None => bad += 1,
+        }
+    }
+    if urls.is_empty() {
+        return Err(format!("arxiv 批量无有效 id（{bad} 个坏项）"));
+    }
+    let note = format!(
+        "arxiv 批量: {} 篇{}",
+        urls.len(),
+        if bad > 0 {
+            format!("（{bad} 个坏项跳过）")
+        } else {
+            String::new()
+        }
+    );
+    Ok(Collected { urls, note })
+}
+
 /// llms.txt：读清单 → 展开相对链接为绝对直链。
 /// 只收 http(s) 与相对路径行；标注（H1/H2 标题）行跳过。
-async fn llms_txt(url: &str) -> Result<Collected, String> {
+pub async fn llms_txt(url: &str) -> Result<Collected, String> {
     let fetched = fetch_url(url).await?;
     let text = String::from_utf8_lossy(&fetched.bytes);
     let base = url.trim_end_matches('/');
@@ -112,7 +147,7 @@ async fn llms_txt(url: &str) -> Result<Collected, String> {
 /// GitHub repo → README + 仓库树里的 docs/markdown 文件直链。
 /// `github.com/owner/repo` → raw README + docs/**.md（树查询走
 /// api.github.com，免 token 匿名限额 60/h——PoC 面够用）。
-async fn github(url: &str) -> Result<Collected, String> {
+pub async fn github(url: &str) -> Result<Collected, String> {
     let rest = url
         .trim_start_matches("https://github.com/")
         .trim_end_matches('/');
