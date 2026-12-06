@@ -2,6 +2,7 @@
 //! app 壳边界转译。检索内核（FTS5+余弦+RRF）、直链下载、文本提取、
 //! 分块管线已落位；PoC-6 真嵌入与 reader 家族在此物化。
 
+pub mod collect;
 pub mod extract;
 pub mod fetch;
 pub mod ocr;

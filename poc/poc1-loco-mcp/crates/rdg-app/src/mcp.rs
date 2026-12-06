@@ -117,6 +117,14 @@ pub struct DeleteDocArgs {
     pub filename: String,
 }
 
+/// collect_and_ingest 工具参数。
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CollectArgs {
+    /// 种子 URL：arxiv abs/pdf 页、站点 llms.txt、GitHub 仓地址。
+    /// 非三源 URL 回落单直链入库（同 download_and_ingest）。
+    pub url: String,
+}
+
 #[tool_router]
 impl McpServer {
     /// 应用与桥接状态。
@@ -291,6 +299,59 @@ impl McpServer {
             serde_json::to_string_pretty(&serde_json::json!({
                 "queued": true,
                 "hint": "poll ingest_status; then search_content",
+            }))
+            .unwrap_or_default(),
+        )]))
+    }
+
+    /// 采集入库（PoC-12）：arxiv / llms.txt / GitHub 三源展开为直链
+    /// 批，逐个入队既有 ingest 管线（s3_key 去重——重复采集 = 刷新）。
+    #[tool(description = "Collect from a seed URL into the library. Sources: arxiv (abs/pdf page -> paper PDF), llms.txt (site doc listing -> every page), GitHub (repo -> README + all markdown). Non-matching URLs fall back to direct download. Re-collection is idempotent (s3_key dedup). Returns queued URL count and note.")]
+    async fn collect_and_ingest(
+        &self,
+        Parameters(args): Parameters<CollectArgs>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let mut _span = ToolSpan::start("collect_and_ingest");
+        if !args.url.starts_with("http://") && !args.url.starts_with("https://") {
+            _span.mark_error("url must be http/https");
+            return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                "url must be http/https".to_string(),
+            )]));
+        }
+        // 展开失败（如 GitHub API 限流）如实返回——采集器不吞错
+        let collected = match rdg_core::collect::collect(&args.url).await {
+            Ok(Some(c)) => c,
+            Ok(None) => {
+                // 非三源：回落单直链（与 download_and_ingest 同路）
+                return self.download_and_ingest(Parameters(DownloadIngestArgs {
+                    url: args.url,
+                }))
+                .await;
+            }
+            Err(e) => {
+                _span.mark_error(&e);
+                return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                    format!("collect failed: {e}"),
+                )]));
+            }
+        };
+        let total = collected.urls.len();
+        for url in collected.urls {
+            crate::workers::ingest::IngestWorker::perform_later(
+                &self.ctx,
+                crate::workers::ingest::IngestWorkerArgs { url },
+            )
+            .await
+            .map_err(|e| rmcp::ErrorData::internal_error(format!("enqueue: {e}"), None))?;
+        }
+        _span
+            .span
+            .add_event("queued".to_string(), vec![opentelemetry::KeyValue::new("urls", total as i64)]);
+        Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+            serde_json::to_string_pretty(&serde_json::json!({
+                "queued": total,
+                "note": collected.note,
+                "hint": "poll ingest_status; re-collect is idempotent",
             }))
             .unwrap_or_default(),
         )]))
