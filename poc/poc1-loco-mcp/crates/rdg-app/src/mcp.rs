@@ -125,6 +125,29 @@ pub struct CollectArgs {
     pub url: String,
 }
 
+/// zlib_search 工具参数。
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ZlibSearchArgs {
+    /// 检索词（书名/作者/ISBN）。
+    pub query: String,
+    /// 扩展过滤（pdf/epub/…，可重复）。
+    #[serde(default)]
+    pub extensions: Option<Vec<String>>,
+    /// 页码（从 1 起）。
+    #[serde(default)]
+    pub page: Option<u32>,
+    /// 每页条数（1-50，缺省 10）。
+    #[serde(default)]
+    pub count: Option<u32>,
+}
+
+/// zlib_ingest 工具参数。
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ZlibIngestArgs {
+    /// 书目引用（zlib_search 结果的 id:hash）。
+    pub reference: String,
+}
+
 #[tool_router]
 impl McpServer {
     /// 应用与桥接状态。
@@ -352,6 +375,114 @@ impl McpServer {
                 "queued": total,
                 "note": collected.note,
                 "hint": "poll ingest_status; re-collect is idempotent",
+            }))
+            .unwrap_or_default(),
+        )]))
+    }
+
+    /// Z-Library 检索（PoC-12b：EAPI 原生协议）。
+    #[tool(description = "Search Z-Library books via native EAPI protocol. Returns id:hash references, titles, authors, year, extension, size. Login: RDG_ZLIB_EMAIL/PASSWORD env or session file; session-expired errors are reported as such.")]
+    async fn zlib_search(
+        &self,
+        Parameters(args): Parameters<ZlibSearchArgs>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let mut _span = ToolSpan::start("zlib_search");
+        let client = match rdg_core::zlib::EapiClient::ready().await {
+            Ok(c) => c,
+            Err(e) => {
+                _span.mark_error(&e.to_string());
+                return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                    format!("zlib: {e}"),
+                )]));
+            }
+        };
+        let exts = args.extensions.unwrap_or_default();
+        let ext_refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
+        let result = match client
+            .search(
+                &args.query,
+                args.page.unwrap_or(1),
+                args.count.unwrap_or(10),
+                &ext_refs,
+            )
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                _span.mark_error(&e.to_string());
+                return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                    format!("zlib search: {e}"),
+                )]));
+            }
+        };
+        let books: Vec<serde_json::Value> = result
+            .books
+            .iter()
+            .map(|b| {
+                serde_json::json!({
+                    "reference": format!("{}:{}", b.id, b.hash),
+                    "title": b.title,
+                    "author": b.author,
+                    "year": b.year,
+                    "language": b.language,
+                    "extension": b.extension,
+                    "size": b.filesize,
+                })
+            })
+            .collect();
+        Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+            serde_json::to_string_pretty(&serde_json::json!({
+                "books": books,
+                "page": result.page,
+                "total_pages": result.total_pages,
+                "hint": "pass a book's reference to zlib_ingest",
+            }))
+            .unwrap_or_default(),
+        )]))
+    }
+
+    /// Z-Library 下载入库（PoC-12b：EAPI 下载直通 ingest 管线）。
+    #[tool(description = "Download a Z-Library book by id:hash reference (from zlib_search) and ingest it: S3 archive + text extraction + e5 index. PDF is searchable immediately; epub/mobi extraction is planned. Returns chunks count.")]
+    async fn zlib_ingest(
+        &self,
+        Parameters(args): Parameters<ZlibIngestArgs>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let mut _span = ToolSpan::start("zlib_ingest");
+        let Some((id, hash)) = args.reference.split_once(':') else {
+            _span.mark_error("reference must be id:hash");
+            return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                "reference must be id:hash (from zlib_search)".to_string(),
+            )]));
+        };
+        let client = match rdg_core::zlib::EapiClient::ready().await {
+            Ok(c) => c,
+            Err(e) => {
+                _span.mark_error(&e.to_string());
+                return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                    format!("zlib: {e}"),
+                )]));
+            }
+        };
+        let (filename, content_type, bytes) = match client.download(id, hash).await {
+            Ok(d) => d,
+            Err(e) => {
+                _span.mark_error(&e.to_string());
+                return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                    format!("zlib download: {e}"),
+                )]));
+            }
+        };
+        let (key, n, skipped) = crate::controllers::upload::ingest_bytes(
+            &self.ctx, &filename, &content_type, &bytes,
+        )
+        .await
+        .map_err(|e| rmcp::ErrorData::internal_error(format!("ingest: {e}"), None))?;
+        Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+            serde_json::to_string_pretty(&serde_json::json!({
+                "s3_key": key,
+                "chunks": n,
+                "skipped": skipped,
+                "hint": "search_content to query the new book",
             }))
             .unwrap_or_default(),
         )]))

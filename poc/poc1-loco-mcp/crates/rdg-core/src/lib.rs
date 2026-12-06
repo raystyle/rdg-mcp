@@ -8,3 +8,4 @@ pub mod fetch;
 pub mod ocr;
 pub mod search;
 pub mod storage;
+pub mod zlib;
