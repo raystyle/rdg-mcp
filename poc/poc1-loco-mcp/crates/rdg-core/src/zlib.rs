@@ -368,8 +368,11 @@ impl EapiClient {
         if is_html {
             return Err(ZlibError::BotProtection(final_url));
         }
-        if bytes.len() > 50 * 1024 * 1024 {
-            return Err(ZlibError::Rejected("book too large >50MB".into()));
+        if bytes.len() > crate::fetch::max_bytes() {
+            return Err(ZlibError::Rejected(format!(
+                "book too large >{}MB",
+                crate::fetch::max_bytes() / (1024 * 1024)
+            )));
         }
         let filename = format!("{id}.{}", ext_from_type(&content_type));
         Ok((filename, content_type, bytes.to_vec()))

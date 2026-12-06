@@ -55,6 +55,41 @@ impl Embedder {
         }
     }
 
+    /// 批量文档侧嵌入（入库管线主路径——单次 ONNX session 摊销，
+    /// 比逐条快一个量级；e5 档引擎缺席/单条失败降级零向量，
+    /// fake 档逐条）。长度不齐按输入顺序返回。
+    pub fn embed_passages(&self, texts: &[String]) -> Vec<Vec<f32>> {
+        match self {
+            Embedder::Fake => texts
+                .iter()
+                .map(|t| fake_embedding(t, self.dim()))
+                .collect(),
+            Embedder::E5 => {
+                if texts.is_empty() {
+                    return Vec::new();
+                }
+                let Some(engine) = e5_engine() else {
+                    return vec![vec![0.0; 384]; texts.len()];
+                };
+                let Ok(mut guard) = engine.lock() else {
+                    return vec![vec![0.0; 384]; texts.len()];
+                };
+                let input: Vec<String> =
+                    texts.iter().map(|t| format!("passage: {t}")).collect();
+                match guard.embed(input, None) {
+                    Ok(out) if out.len() == texts.len() => {
+                        let mut vs = out;
+                        for v in vs.iter_mut() {
+                            normalize(v);
+                        }
+                        vs
+                    }
+                    _ => vec![vec![0.0; 384]; texts.len()],
+                }
+            }
+        }
+    }
+
     /// 查询侧嵌入（检索用）。
     pub fn embed_query(&self, text: &str) -> Vec<f32> {
         match self {

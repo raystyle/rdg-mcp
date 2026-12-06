@@ -19,6 +19,10 @@ use serde::Deserialize;
 #[derive(Clone)]
 pub struct McpServer {
     ctx: AppContext,
+    /// MCP Tasks 扩展运行时（SEP-2663；PoC-17 双轨：SQLite jobs 表
+    /// 持久真源 + TaskManager 协议面）。会话级实例共享同一 manager
+    /// ——task_id 与 collect_jobs.id 用同号字符串。
+    tasks: std::sync::Arc<rmcp::task_manager::TaskManager>,
 }
 
 /// 工具调用 span 守卫（PoC-9 traces 面）：遥测未启用时全局 tracer 是
@@ -53,7 +57,17 @@ impl Drop for ToolSpan {
 
 impl McpServer {
     pub fn new(ctx: AppContext) -> Self {
-        Self { ctx }
+        // TaskManager 会话间共享：SharedStore 存一份（进程级），
+        // 缺席则建——tasks/get 跨工具调用查同一份任务态。
+        let tasks = ctx
+            .shared_store
+            .get::<std::sync::Arc<rmcp::task_manager::TaskManager>>()
+            .unwrap_or_else(|| {
+                let m = std::sync::Arc::new(rmcp::task_manager::TaskManager::new());
+                ctx.shared_store.insert(m.clone());
+                m
+            });
+        Self { ctx, tasks }
     }
 
     /// 取引擎 Arc（SharedStore；lance Table 内部自管并发，无锁读多写少）。
@@ -73,8 +87,10 @@ impl McpServer {
     }
 }
 
-/// 落任务行 + 派 CollectWorker（统一后台任务入口——PoC-14）。
-/// 返回 job_id。
+/// 落任务行 + 派 CollectWorker + 注册 MCP Task（PoC-17 双轨）：
+/// SQLite 行 = 持久真源（重启可查），TaskManager = 协议面
+/// （tasks/get 原生轮询/取消）。task_id = job 行 id 的字符串形，
+/// 双轨同一 id。返回 job_id。
 async fn spawn_job(
     server: &McpServer,
     source: &str,
@@ -103,6 +119,78 @@ async fn spawn_job(
     )
     .await
     .map_err(|e| rmcp::ErrorData::internal_error(format!("enqueue: {e}"), None))?;
+    // MCP Task 侧：future 轮询 job 行到终态——行是 worker 写的真源，
+    // task 只是协议镜像（完成时行状态已落库）
+    let task_id = job.id.to_string();
+    let db = server.ctx.db.clone();
+    let manager = server.tasks.clone();
+    let mirror_id = task_id.clone();
+    manager.spawn(
+        rmcp::task_manager::TaskOptions::new()
+            .with_ttl_ms(3_600_000u64)
+            .with_poll_interval_ms(2_000u64)
+            .with_status_message(format!("{source}: {seed}")),
+        move |ctx| {
+            let mirror_id = mirror_id.clone();
+            let ctx_status = ctx.clone();
+            Box::pin(async move {
+                loop {
+                    // 协作取消：客户端 tasks/cancel → 行标 cancelled
+                    if ctx_status.is_cancel_requested() {
+                        use sea_orm::ActiveModelTrait;
+                        let _ = crate::models::collect_jobs::ActiveModel {
+                            id: sea_orm::Set(mirror_id.parse::<i32>().unwrap_or(0)),
+                            status: sea_orm::Set("cancelled".into()),
+                            updated_at: sea_orm::Set(chrono::Utc::now().into()),
+                            ..Default::default()
+                        }
+                        .update(&db)
+                        .await;
+                        return Err(rmcp::task_manager::TaskExit::Cancelled);
+                    }
+                    let row = <crate::models::collect_jobs::Entity as sea_orm::EntityTrait>::find_by_id(
+                        mirror_id.parse::<i32>().unwrap_or(0),
+                    )
+                    .one(&db)
+                    .await
+                    .ok()
+                    .flatten();
+                    let Some(row) = row else {
+                        return Ok(rmcp::model::CallToolResult::error(vec![
+                            rmcp::model::ContentBlock::text(format!("job {mirror_id} 不存在")),
+                        ]));
+                    };
+                    match row.status.as_str() {
+                        "done" => {
+                            return Ok(rmcp::model::CallToolResult::success(vec![
+                                rmcp::model::ContentBlock::text(
+                                    serde_json::json!({
+                                        "job_id": row.id,
+                                        "source": row.source,
+                                        "progress": row.progress,
+                                        "total": row.total,
+                                    })
+                                    .to_string(),
+                                ),
+                            ]));
+                        }
+                        "failed" => {
+                            return Ok(rmcp::model::CallToolResult::error(vec![
+                                rmcp::model::ContentBlock::text(format!(
+                                    "job failed: {}",
+                                    row.error.unwrap_or_default()
+                                )),
+                            ]));
+                        }
+                        _ => {
+                            // pending/running/cancelled → 继续轮询
+                            tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+                        }
+                    }
+                }
+            })
+        },
+    );
     Ok(job.id)
 }
 
@@ -622,6 +710,7 @@ impl ServerHandler for McpServer {
             rmcp::model::ServerCapabilities::builder()
                 .enable_tools()
                 .enable_resources()
+                .enable_tasks()
                 .build(),
         )
         .with_server_info(rmcp::model::Implementation::from_build_env())
@@ -694,5 +783,33 @@ impl ServerHandler for McpServer {
                     .with_mime_type("text/plain"),
             ]),
         ))
+    }
+
+    /// PoC-17：MCP Tasks 扩展（SEP-2663）三钩子——直通 TaskManager。
+    async fn get_task(
+        &self,
+        request: rmcp::model::GetTaskParams,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::GetTaskResult, rmcp::ErrorData> {
+        self.tasks
+            .get_task(&request.task_id)
+            .map(rmcp::model::GetTaskResult::new)
+    }
+
+    async fn update_task(
+        &self,
+        request: rmcp::model::UpdateTaskParams,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<(), rmcp::ErrorData> {
+        self.tasks
+            .update_task(&request.task_id, request.input_responses)
+    }
+
+    async fn cancel_task(
+        &self,
+        request: rmcp::model::CancelTaskParams,
+        _context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<(), rmcp::ErrorData> {
+        self.tasks.cancel_task(&request.task_id)
     }
 }

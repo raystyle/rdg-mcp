@@ -5,8 +5,15 @@ use axum::body::Bytes;
 use loco_rs::prelude::*;
 use std::path::Path;
 
-/// 单文件上传上限（与 fetch 一致）。
-const MAX_UPLOAD: usize = 50 * 1024 * 1024;
+/// 单文件上传上限（env 可调；缺省 500MB——巨型 PDF/epub 全放开，
+/// axum body_limit 500mb 同形）。
+fn max_upload() -> usize {
+    std::env::var("RDG_MAX_UPLOAD_MB")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map(|mb: usize| mb * 1024 * 1024)
+        .unwrap_or(500 * 1024 * 1024)
+}
 
 /// 入库核心：S3 留档 + 提取 + 分块 + 索引（worker 与本 controller 共用）。
 /// 返回 (s3_key, chunks, skipped)；entries 表 s3_key 唯一判重——
@@ -34,16 +41,14 @@ pub async fn ingest_bytes(
         return Ok((key, 0, false));
     };
     let chunks = rdg_core::extract::chunk_text(&text, 2000);
+    // 批量嵌入（PoC-17）：单次 ONNX session 摊销，10x 级提速
+    let embedder = rdg_core::search::embedder::Embedder::from_env();
+    let vectors = embedder.embed_passages(&chunks);
     let rows: Vec<(String, Vec<f32>, String)> = chunks
         .iter()
+        .zip(vectors)
         .enumerate()
-        .map(|(i, chunk)| {
-            (
-                format!("{filename}#{i}"),
-                rdg_core::search::embedder::Embedder::from_env().embed_passage(chunk),
-                chunk.clone(),
-            )
-        })
+        .map(|(i, (chunk, vector))| (format!("{filename}#{i}"), vector, chunk.clone()))
         .collect();
     let n = match ctx
         .shared_store
@@ -148,10 +153,11 @@ async fn upload(
             .map_err(|e| Error::BadRequest(format!("read field: {e}")))?
             .to_vec();
         let bytes = data.as_slice();
-        if bytes.len() > MAX_UPLOAD {
+        if bytes.len() > max_upload() {
             return Err(Error::BadRequest(format!(
-                "file too large: {} > {MAX_UPLOAD}",
-                bytes.len()
+                "file too large: {} > {}",
+                bytes.len(),
+                max_upload()
             )));
         }
         let (key, n, skipped) = ingest_bytes(&ctx, &filename, &content_type, bytes)

@@ -13,8 +13,14 @@ pub struct Fetched {
     pub bytes: Vec<u8>,
 }
 
-/// 下载上限（保守起步：50MB，生产走配置）。
-const MAX_BYTES: usize = 50 * 1024 * 1024;
+/// 下载上限（env 可调；缺省 500MB——与上传面同形）。
+pub fn max_bytes() -> usize {
+    std::env::var("RDG_MAX_UPLOAD_MB")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map(|mb: usize| mb * 1024 * 1024)
+        .unwrap_or(500 * 1024 * 1024)
+}
 
 /// 下载一个直链（http/https）。SSRF 面：PoC 阶段不拦私网（容器内
 /// 单用途），生产前必须补 RFC 6890 私网段拦截（servo-fetch 判例）。
@@ -40,10 +46,11 @@ pub async fn fetch_url(url: &str) -> Result<Fetched, String> {
         .bytes()
         .await
         .map_err(|e| format!("body {url}: {e}"))?;
-    if bytes.len() > MAX_BYTES {
+    if bytes.len() > max_bytes() {
         return Err(format!(
-            "too large: {} bytes > {MAX_BYTES} limit",
-            bytes.len()
+            "too large: {} bytes > {} limit",
+            bytes.len(),
+            max_bytes()
         ));
     }
     Ok(Fetched {
