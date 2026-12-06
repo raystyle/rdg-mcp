@@ -47,9 +47,25 @@ impl BackgroundWorker<IngestWorkerArgs> for IngestWorker {
                 .split('?')
                 .next()
                 .unwrap_or("download.bin");
-            let (key, n, skipped) = crate::controllers::upload::ingest_bytes(
+            // arxiv 直链 → Atom API 拿论文元数据（title/authors/摘要）
+            let mut meta = crate::controllers::upload::DocMeta::default();
+            if let Some(id) = rdg_core::collect::arxiv_id(&args.url) {
+                if let Ok(m) = rdg_core::collect::arxiv_meta(&id).await {
+                    meta.title = m.get("title").and_then(|v| v.as_str()).map(str::to_string);
+                    meta.creators = m
+                        .get("creators")
+                        .map(|c| serde_json::to_string(c).unwrap_or_default());
+                    meta.abstract_ = m
+                        .get("abstract")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                    meta.url = Some(format!("https://arxiv.org/abs/{id}"));
+                }
+            }
+            let (key, n, skipped) = crate::controllers::upload::ingest_bytes_meta(
                 &self.ctx,
                 filename,
+                &meta,
                 &fetched.content_type,
                 &fetched.bytes,
             )

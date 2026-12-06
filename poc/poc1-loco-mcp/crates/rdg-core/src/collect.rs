@@ -104,6 +104,55 @@ pub async fn arxiv_batch(items: &str) -> Result<Collected, String> {
 /// arxiv 关键词检索（Atom API）→ pdf 直链批。
 /// `query` 形 `all:rust embedding` 或 `ti:attention`（arxiv 语法直传）；
 /// `max` 截 50（API 礼貌上限——3s 速率约束由调用方节流）。
+/// arxiv 论文元数据（Atom API id_list）→ DocMeta 形 JSON：
+/// title/creators（JSON 数组）/abstract——entries 归一化源。
+/// 返回 {arxiv_id, title, creators, abstract}。
+pub async fn arxiv_meta(id: &str) -> Result<serde_json::Value, String> {
+    let url = format!(
+        "https://export.arxiv.org/api/query?id_list={id}&max_results=1"
+    );
+    let fetched = fetch_url(&url).await?;
+    let text = String::from_utf8_lossy(&fetched.bytes);
+    // 极简 Atom 抽取：首个 <entry> 内 <title>/<name>
+    let entry = text.split("<entry>").nth(1).unwrap_or("");
+    let pick = |tag: &str| -> Option<String> {
+        entry
+            .split(&format!("<{tag}>"))
+            .nth(1)
+            .and_then(|s| s.split(&format!("</{tag}>")).next())
+            .map(|s| {
+                s.replace("&amp;", "&")
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&#39;", "'")
+                    .replace("&quot;", "\"")
+                    .trim()
+                    .to_string()
+            })
+            .filter(|s| !s.is_empty())
+    };
+    let title = pick("title")
+        .ok_or_else(|| format!("arxiv {id} 无 title（id 无效或限流）"))?;
+    let creators: Vec<serde_json::Value> = text
+        .split("<entry>")
+        .nth(1)
+        .unwrap_or("")
+        .split("</entry>")
+        .next()
+        .unwrap_or("")
+        .split("<name>")
+        .skip(1)
+        .filter_map(|s| s.split("</name>").next())
+        .map(|name| serde_json::json!({ "name": name.trim() }))
+        .collect();
+    Ok(serde_json::json!({
+        "arxiv_id": id,
+        "title": title,
+        "creators": creators,
+        "abstract": pick("summary"),
+    }))
+}
+
 pub async fn arxiv_search(query: &str, max: u32) -> Result<Collected, String> {
     let url = format!(
         "https://export.arxiv.org/api/query?search_query={}&start=0&max_results={}&sortBy=relevance",
