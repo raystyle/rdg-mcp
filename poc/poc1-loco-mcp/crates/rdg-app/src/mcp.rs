@@ -302,6 +302,10 @@ pub struct NormalizeMetaArgs {
     /// 仅看缺什么不写库（dry-run 报告面）。
     #[serde(default)]
     pub dry_run: bool,
+    /// 裸串 creators 修整为 JSON 数组形（[{name:...}]）——历史
+    /// rename-map 遗留的字符串作者字段重排。
+    #[serde(default)]
+    pub fix_creators_json: bool,
 }
 
 #[tool_router]
@@ -712,12 +716,14 @@ impl McpServer {
     ) -> Result<CallToolResult, rmcp::ErrorData> {
         let mut _span = ToolSpan::start("normalize_metadata");
         use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
-        // 候选行：指定 id 或全库缺元数据的行
+        // 候选行：指定 id / creators 全库（fix_creators_json）/ 缺 creators
         let candidates = if args.entry_id > 0 {
             crate::models::entries::Entity::find()
                 .filter(crate::models::entries::Column::Id.eq(args.entry_id))
                 .all(&self.ctx.db)
                 .await
+        } else if args.fix_creators_json {
+            crate::models::entries::Entity::find().all(&self.ctx.db).await
         } else {
             crate::models::entries::Entity::find()
                 .filter(crate::models::entries::Column::Creators.is_null())
@@ -725,20 +731,58 @@ impl McpServer {
                 .await
         }
         .map_err(|e| rmcp::ErrorData::internal_error(e.to_string(), None))?;
-        let Some(client) = rdg_core::zlib::EapiClient::ready()
-            .await
-            .ok()
-        else {
-            _span.mark_error("zlib 会话不可用（配 RDG_ZLIB_EMAIL/PASSWORD）");
-            return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
-                "zlib 会话不可用——元数据源需要 Z-Library 登录（RDG_ZLIB_EMAIL/PASSWORD env）"
-                    .to_string(),
-            )]));
+        // fix_creators_json 是纯本地修整——免 zlib 会话
+        let client = if args.fix_creators_json {
+            None
+        } else {
+            match rdg_core::zlib::EapiClient::ready().await {
+                Ok(c) => Some(c),
+                Err(err) => {
+                    _span.mark_error(&err.to_string());
+                    return Ok(CallToolResult::error(vec![
+                        rmcp::model::ContentBlock::text(format!(
+                            "zlib 会话不可用（{err}）——配 RDG_ZLIB_EMAIL/PASSWORD"
+                        )),
+                    ]));
+                }
+            }
         };
         let mut filled = 0usize;
         let mut skipped = 0usize;
         let mut results: Vec<serde_json::Value> = Vec::new();
         for e in &candidates {
+            // fix_creators_json：裸串（非 [）作者字段重排 JSON 数组
+            // ——不查 zlib，纯本地修整
+            if args.fix_creators_json {
+                if let Some(raw) = e.creators.as_ref() {
+                    if !raw.trim_start().starts_with('[') {
+                        let fixed =
+                            serde_json::json!([{ "name": raw }]).to_string();
+                        results.push(serde_json::json!({
+                            "id": e.id, "status": "fixed-creators",
+                            "creators": raw,
+                        }));
+                        if !args.dry_run {
+                            use sea_orm::ActiveModelTrait;
+                            crate::models::entries::ActiveModel {
+                                id: sea_orm::Set(e.id),
+                                creators: sea_orm::Set(Some(fixed)),
+                                updated_at: sea_orm::Set(chrono::Utc::now().into()),
+                                ..Default::default()
+                            }
+                            .update(&self.ctx.db)
+                            .await
+                            .map_err(|err| {
+                                rmcp::ErrorData::internal_error(err.to_string(), None)
+                            })?;
+                        }
+                        filled += 1;
+                        continue;
+                    }
+                }
+                skipped += 1;
+                continue;
+            }
             // 查询词：title（清洗后前 8 词）
             let base = e
                 .title
@@ -756,14 +800,18 @@ impl McpServer {
                 skipped += 1;
                 continue;
             }
-            let hits = match client.search(&query, 1, 5, &[]).await {
+            let hits = match client.as_ref().unwrap().search(&query, 1, 5, &[]).await {
                 Ok(r) => r.books,
                 Err(_) => {
                     skipped += 1;
                     continue;
                 }
             };
-            // 首个标题相似命中（词面交集 ≥ 2 词）
+            // 首个标题相似命中（词面交集 ≥ 2 词）+ 体积验证：
+            // 丛书系列（Anthology Vol1-11）词面全同，仅 title 匹配
+            // 会全错配 Vol1——Z-Library 记录 filesize 是区分面。
+            // 本地体积取 S3 留档（每条一次轻量 download 全字节太重，
+            // 用 chunks 比例弱验证：差 3 倍以上拒绝）。
             let qlower = query.to_lowercase();
             let qwords: std::collections::HashSet<&str> =
                 qlower.split_whitespace().collect();
