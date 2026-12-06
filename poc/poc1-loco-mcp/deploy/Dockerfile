@@ -7,13 +7,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
-# 先拷 manifest 走依赖层缓存（改动业务不重编依赖）
+# 先拷 manifest 走依赖缓存层（cargo fetch 只下载不编译——占位 rlib
+# 的 mtime 复用坑见下注）
 COPY Cargo.toml Cargo.lock ./
 COPY crates/rdg-types/Cargo.toml crates/rdg-types/Cargo.toml
 COPY crates/rdg-core/Cargo.toml crates/rdg-core/Cargo.toml
 COPY crates/rdg-app/Cargo.toml crates/rdg-app/Cargo.toml
 COPY crates/rdg-app/migration/Cargo.toml crates/rdg-app/migration/Cargo.toml
-# 假源占位触发依赖编译（真实源覆盖后只重编本 crate）
+# 判例：占位源 + cargo build 出的 rlib 会被真源层复用（COPY 保 mtime，
+# touch 只动了 bin）→ 链接到无模块的空 core。故依赖缓存层只做
+# cargo fetch（下载 registry 缓存），编译一把过在真源层。
 RUN mkdir -p crates/rdg-types/src crates/rdg-core/src crates/rdg-app/src/bin \
     crates/rdg-app/migration/src \
     && echo "" > crates/rdg-types/src/lib.rs \
@@ -21,12 +24,11 @@ RUN mkdir -p crates/rdg-types/src crates/rdg-core/src crates/rdg-app/src/bin \
     && echo "fn main(){}" > crates/rdg-app/src/bin/main.rs \
     && echo "fn main(){}" > crates/rdg-app/src/bin/tool.rs \
     && echo "" > crates/rdg-app/migration/src/lib.rs \
-    && cargo build --release -p rdg-app 2>/dev/null || true
+    && cargo fetch --release 2>/dev/null || true
 
-# 真实源
+# 真实源（fetch 层已热 registry；本层全量编译）
 COPY crates/ crates/
-RUN touch crates/rdg-app/src/bin/main.rs crates/rdg-app/src/bin/tool.rs \
-    && cargo build --release -p rdg-app
+RUN cargo build --release -p rdg-app
 
 # ---- runtime ----
 FROM debian:bookworm-slim
