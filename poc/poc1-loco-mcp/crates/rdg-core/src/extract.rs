@@ -1,5 +1,5 @@
-//! 文本提取（PoC-5 起步面）：纯文本直读 + HTML 去标签。
-//! PDF/Office 家族（anydoc/pdf-inspector 血统）下一轮接入。
+//! 文本提取（PoC-5 起步面 + PoC-6 PDF）：纯文本直读 + HTML 去标签 +
+//! PDF 文本层（pdf-extract，servo-fetch 同款）。Office 家族与 OCR 后续。
 
 /// 按扩展名/content-type 提取纯文本。不支持的类型返回 None
 /// （调用方如实记 skipped，不硬失败）。
@@ -11,6 +11,10 @@ pub fn extract_text(filename: &str, content_type: &str, bytes: &[u8]) -> Option<
         || ext == "md"
         || ext == "markdown"
         || content_type.is_empty();
+    let is_pdf = content_type.contains("application/pdf") || ext == "pdf";
+    if is_pdf {
+        return extract_pdf(bytes);
+    }
     let text = std::str::from_utf8(bytes).ok()?;
     if is_html {
         Some(strip_html(text))
@@ -18,6 +22,35 @@ pub fn extract_text(filename: &str, content_type: &str, bytes: &[u8]) -> Option<
         Some(text.to_string())
     } else {
         None
+    }
+}
+
+/// PDF 文本层提取：pdf-extract 出原始文本流再压空白（分页符归换行）。
+fn extract_pdf(bytes: &[u8]) -> Option<String> {
+    let raw = pdf_extract::extract_text_from_mem(bytes).ok()?;
+    let cleaned = raw
+        .replace('\u{c}', "\n") // form feed 分页符
+        .replace("\r\n", "\n");
+    // 压连续空白行
+    let mut out = String::with_capacity(cleaned.len());
+    let mut blank_run = 0;
+    for line in cleaned.lines() {
+        if line.trim().is_empty() {
+            blank_run += 1;
+            if blank_run <= 1 {
+                out.push('\n');
+            }
+        } else {
+            blank_run = 0;
+            out.push_str(line.trim_end());
+            out.push('\n');
+        }
+    }
+    let squeezed = out.trim().to_string();
+    if squeezed.is_empty() {
+        None // 扫描件无文本层（needs_OCR 面）：如实返回 None
+    } else {
+        Some(squeezed)
     }
 }
 
@@ -126,9 +159,23 @@ mod tests {
         assert_eq!(out, "hello line");
     }
 
+    /// 真语料 gated：E:/ebook 有真 PDF 才跑（CI 无盘跳过——
+    /// materials.rs 门控语料判例同形）
     #[test]
-    fn unsupported_returns_none() {
-        assert!(extract_text("a.pdf", "application/pdf", b"%PDF").is_none());
+    fn pdf_with_text_layer_extracts() {
+        let sample = "E:/ebook/native-dev/python docker handbook.pdf";
+        let Ok(bytes) = std::fs::read(sample) else {
+            return; // 语料缺失即跳过（门控）
+        };
+        let out = extract_text("a.pdf", "application/pdf", &bytes);
+        assert!(out.is_some(), "真书 PDF 应有文本层");
+        assert!(out.unwrap().to_lowercase().contains("rust"));
+    }
+
+    #[test]
+    fn empty_pdf_returns_none() {
+        // 空/坏 PDF：pdf-extract 报错或提取为空 → None（OCR 面接管）
+        assert!(extract_text("bad.pdf", "application/pdf", b"not a pdf").is_none());
     }
 
     #[test]
