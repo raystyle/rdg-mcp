@@ -10,6 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     # found——钉官方静态 v27 二进制
     && curl -sL https://github.com/protocolbuffers/protobuf/releases/download/v27.3/protoc-27.3-linux-x86_64.zip -o /tmp/protoc.zip \
     && cd /tmp && unzip -q protoc.zip \
+    && cp -r /tmp/include/* /usr/local/include/ \
     && mv /tmp/bin/protoc /usr/local/bin/protoc \
     && protoc --version
 RUN cargo install cargo-chef --locked
