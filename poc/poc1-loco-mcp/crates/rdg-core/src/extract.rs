@@ -35,13 +35,42 @@ pub fn extract_text(filename: &str, content_type: &str, bytes: &[u8]) -> Option<
     }
 }
 
-/// PDF 文本层提取：pdf-extract 出原始文本流再压空白（分页符归换行）。
+/// PDF 文本层提取：pdf-inspector 布局管线优先（多栏阅读序、needs_ocr
+/// 检出——reader_rs 主引擎），pdf-extract 兜底（内存路径，无临时文件）。
+/// 扫描页（无文本层）如实 None（OCR 渲染位待 hayro 兼容）。
 fn extract_pdf(bytes: &[u8]) -> Option<String> {
-    let raw = pdf_extract::extract_text_from_mem(bytes).ok()?;
-    let cleaned = raw
-        .replace('\u{c}', "\n") // form feed 分页符
-        .replace("\r\n", "\n");
-    // 压连续空白行
+    let tmp_path = std::env::temp_dir().join(format!(
+        "rdg-pdf-{}.pdf",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    if let Some(tmp) = tmp_path.to_str() {
+        if std::fs::write(tmp, bytes).is_ok() {
+            let inspected = pdf_inspector::extract_pages_markdown(std::path::Path::new(tmp), None);
+            let _ = std::fs::remove_file(tmp);
+            if let Ok(result) = inspected {
+                let text: String = result
+                    .pages
+                    .into_iter()
+                    .map(|p| p.markdown)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let squeezed = squeeze_blank_lines(&text);
+                if !squeezed.is_empty() {
+                    return Some(squeezed);
+                }
+                return None; // 全页 needs_ocr（扫描件）：OCR 渲染位
+            }
+        }
+    }
+    pdf_extract_fallback(bytes)
+}
+
+/// 压空行与分页符（多页 join 后清理）。
+fn squeeze_blank_lines(text: &str) -> String {
+    let cleaned = text.replace('\u{c}', "\n").replace("\r\n", "\n");
     let mut out = String::with_capacity(cleaned.len());
     let mut blank_run = 0;
     for line in cleaned.lines() {
@@ -56,9 +85,15 @@ fn extract_pdf(bytes: &[u8]) -> Option<String> {
             out.push('\n');
         }
     }
-    let squeezed = out.trim().to_string();
+    out.trim().to_string()
+}
+
+/// pdf-extract 兜底（内存路径）。
+fn pdf_extract_fallback(bytes: &[u8]) -> Option<String> {
+    let raw = pdf_extract::extract_text_from_mem(bytes).ok()?;
+    let squeezed = squeeze_blank_lines(&raw);
     if squeezed.is_empty() {
-        None // 扫描件无文本层（needs_OCR 面）：如实返回 None
+        None
     } else {
         Some(squeezed)
     }
