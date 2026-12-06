@@ -120,12 +120,13 @@ async fn spawn_job(
     .await
     .map_err(|e| rmcp::ErrorData::internal_error(format!("enqueue: {e}"), None))?;
     // MCP Task 侧：future 轮询 job 行到终态——行是 worker 写的真源，
-    // task 只是协议镜像（完成时行状态已落库）
-    let task_id = job.id.to_string();
+    // task 只是协议镜像（完成时行状态已落库）。TaskManager 自生成
+    // uuid task_id（无法外部指定）——返回给调用方，双轨 id 并存：
+    // job_id（SQLite 行）与 task_id（tasks/get 协议面）。
     let db = server.ctx.db.clone();
     let manager = server.tasks.clone();
-    let mirror_id = task_id.clone();
-    manager.spawn(
+    let mirror_id = job.id;
+    let task = manager.spawn(
         rmcp::task_manager::TaskOptions::new()
             .with_ttl_ms(3_600_000u64)
             .with_poll_interval_ms(2_000u64)
@@ -139,7 +140,7 @@ async fn spawn_job(
                     if ctx_status.is_cancel_requested() {
                         use sea_orm::ActiveModelTrait;
                         let _ = crate::models::collect_jobs::ActiveModel {
-                            id: sea_orm::Set(mirror_id.parse::<i32>().unwrap_or(0)),
+                            id: sea_orm::Set(mirror_id),
                             status: sea_orm::Set("cancelled".into()),
                             updated_at: sea_orm::Set(chrono::Utc::now().into()),
                             ..Default::default()
@@ -149,7 +150,7 @@ async fn spawn_job(
                         return Err(rmcp::task_manager::TaskExit::Cancelled);
                     }
                     let row = <crate::models::collect_jobs::Entity as sea_orm::EntityTrait>::find_by_id(
-                        mirror_id.parse::<i32>().unwrap_or(0),
+                        mirror_id,
                     )
                     .one(&db)
                     .await
@@ -191,7 +192,20 @@ async fn spawn_job(
             })
         },
     );
+    task_ids()
+        .write()
+        .expect("task_ids lock")
+        .insert(job.id, task.task_id.clone());
     Ok(job.id)
+}
+
+/// job_id → MCP task_id 映射（双轨 id 桥；collect_status 返回）。
+/// 进程态：重启后 task 句柄本就失效（TTL 面），无需持久。
+static TASK_IDS: std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<i32, String>>> =
+    std::sync::OnceLock::new();
+
+fn task_ids() -> &'static std::sync::RwLock<std::collections::HashMap<i32, String>> {
+    TASK_IDS.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()))
 }
 
 /// echo 工具参数。
@@ -657,9 +671,15 @@ impl McpServer {
                 format!("job {} 不存在", args.job_id),
             )]));
         };
+        let task_id = task_ids()
+            .read()
+            .expect("task_ids lock")
+            .get(&job.id)
+            .cloned();
         Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
             serde_json::to_string_pretty(&serde_json::json!({
                 "job_id": job.id,
+                "task_id": task_id,
                 "source": job.source,
                 "seed": job.seed,
                 "status": job.status,
