@@ -2,7 +2,10 @@
 # rdg-mcp 发布镜像（cargo-chef 三段式 + BuildKit cache mounts——
 # research-rust-docker-build-speed 行动清单落地）
 # 与 Dockerfile.dev（热加载）并存；生产用本件。
-FROM rust:1.94-bookworm AS chef
+# 判例：ort（fastembed）预编译 ONNX Runtime 二进制在 Ubuntu 24.04
+# runner 构建（glibc 2.39/C++23），须 glibc 2.38+——bookworm 是 2.36，
+# 链接报 __isoc23_strtol undefined；基镜像升 trixie（glibc 2.41）。
+FROM rust:1.94-trixie AS chef
 RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config libssl-dev curl unzip \
     && rm -rf /var/lib/apt/lists/* \
@@ -36,7 +39,7 @@ RUN --mount=type=cache,target=/build/target \
     && cp target/release/rdg-app-cli /out/rdg-app-cli
 
 # ---- runtime ----
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl \
