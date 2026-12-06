@@ -204,14 +204,32 @@ pub async fn search_keyword(
     query: &str,
     top_k: usize,
 ) -> Result<Vec<SearchHit>, String> {
-    let stream = table
-        .query()
-        .full_text_search(FullTextSearchQuery::new(query.to_string()))
-        .limit(top_k)
-        .execute()
-        .await
-        .map_err(|e| format!("lance fts query: {e}"))?;
-    collect_hits(stream, "keyword").await
+    let fts = async {
+        let stream = table
+            .query()
+            .full_text_search(FullTextSearchQuery::new(query.to_string()))
+            .limit(top_k)
+            .execute()
+            .await
+            .map_err(|e| format!("lance fts query: {e}"))?;
+        collect_hits(stream, "keyword").await
+    }
+    .await;
+    // FTS 增量判例：跨进程写入后静态索引训练滞后，命中空时 LIKE 兜底
+    match fts {
+        Ok(hits) if !hits.is_empty() => Ok(hits),
+        _ => {
+            let pattern = format!("%{}%", query.trim());
+            let stream = table
+                .query()
+                .only_if(format!("text LIKE '{pattern}'"))
+                .limit(top_k)
+                .execute()
+                .await
+                .map_err(|e| format!("lance like query: {e}"))?;
+            collect_hits(stream, "keyword").await
+        }
+    }
 }
 
 /// 向量检索。
