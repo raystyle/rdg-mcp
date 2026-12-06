@@ -15,7 +15,7 @@ use migration::Migrator;
 use std::path::Path;
 
 #[allow(unused_imports)]
-use crate::{controllers, models::_entities::users, tasks, workers::downloader::DownloadWorker};
+use crate::{controllers, models::_entities::users, tasks, workers::{downloader::DownloadWorker, ingest::IngestWorker}};
 
 pub struct App;
 #[async_trait]
@@ -103,6 +103,7 @@ impl Hooks for App {
     }
     async fn connect_workers(ctx: &AppContext, queue: &Queue) -> Result<()> {
         queue.register(DownloadWorker::build(ctx)).await?;
+        queue.register(IngestWorker::build(ctx)).await?;
         Ok(())
     }
 

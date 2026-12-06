@@ -5,6 +5,7 @@
 //! `StreamableHttpService` nest 到 `/mcp`，与 Web/REST 路由同进程共存。
 
 use loco_rs::app::AppContext;
+use loco_rs::bgworker::BackgroundWorker as _;
 use rdg_core::search::SearchIndex as _;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
@@ -65,6 +66,13 @@ pub struct SearchArgs {
     /// 最多返回条数（缺省 10）。
     #[serde(default)]
     pub top_k: Option<usize>,
+}
+
+/// download_and_ingest 工具参数。
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct DownloadIngestArgs {
+    /// 要入库的直链 URL（http/https 的 txt/md/html）。
+    pub url: String,
 }
 
 #[tool_router]
@@ -153,6 +161,46 @@ impl McpServer {
             "mode": mode,
             "count": hits.len(),
             "hits": hits,
+        });
+        Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+            serde_json::to_string_pretty(&payload).unwrap_or_default(),
+        )]))
+    }
+
+    /// 下载入库（PoC-5 核心回路）：直链 → S3 留档 → 提取分块 → 索引。
+    #[tool(description = "Download a document URL (txt/md/html), archive it to S3, extract text, chunk and index it. Runs in background; check ingest_status. Returns queued: true.")]
+    async fn download_and_ingest(
+        &self,
+        Parameters(args): Parameters<DownloadIngestArgs>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        if !args.url.starts_with("http://") && !args.url.starts_with("https://") {
+            return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                "url must be http/https direct link".to_string(),
+            )]));
+        }
+        crate::workers::ingest::IngestWorker::perform_later(
+            &self.ctx,
+            crate::workers::ingest::IngestWorkerArgs { url: args.url },
+        )
+        .await
+        .map_err(|e| rmcp::ErrorData::internal_error(format!("enqueue: {e}"), None))?;
+        Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+            serde_json::to_string_pretty(&serde_json::json!({
+                "queued": true,
+                "hint": "poll ingest_status; then search_content",
+            }))
+            .unwrap_or_default(),
+        )]))
+    }
+
+    /// 入库进度：完成/失败计数与索引规模。
+    #[tool(description = "Ingest pipeline stats: completed/failed counts and current index size.")]
+    async fn ingest_status(&self) -> Result<CallToolResult, rmcp::ErrorData> {
+        let stats = &crate::workers::ingest::INGEST_STATS;
+        let payload = serde_json::json!({
+            "completed": stats.completed.load(std::sync::atomic::Ordering::Relaxed),
+            "failed": stats.failed.load(std::sync::atomic::Ordering::Relaxed),
+            "index_chunks": self.index_len(),
         });
         Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
             serde_json::to_string_pretty(&payload).unwrap_or_default(),
