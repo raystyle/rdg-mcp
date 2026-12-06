@@ -1,0 +1,23 @@
+# rdg-mcp 生产部署 compose（lan-linux 8791；dev 形在 8790 并存）
+# env 由 deploy/env.prod 注入（gitignored，含 AWS_*/API_KEY/MCP_ALLOWED_HOSTS）
+services:
+  rdg:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: rdg-mcp:prod
+    container_name: rdg-mcp-prod
+    ports:
+      - "8791:5150" # 生产位：ccoe 裁定段 8790-8799 第二口
+    environment:
+      - BINDING=0.0.0.0
+      - RUST_LOG=info
+    env_file:
+      - env.prod
+    volumes:
+      # 持久化：SQLite db 与运行态（非 dev 的源码挂载）
+      - rdg-prod-data:/app/data
+    restart: unless-stopped
+
+volumes:
+  rdg-prod-data:

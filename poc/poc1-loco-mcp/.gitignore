@@ -19,3 +19,6 @@ target/
 *.sqlite-*
 # deploy 凭据注入件（sops 解密生成，勿提交）
 deploy/env.dev
+
+# 生产 env 注入件（同 env.dev 纪律）
+deploy/env.prod

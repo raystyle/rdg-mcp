@@ -65,6 +65,7 @@ impl Hooks for App {
             .add_route(controllers::auth::routes())
             .add_route(controllers::ping::routes())
             .add_route(controllers::storage::routes())
+            .add_route(controllers::upload::routes())
     }
 
     /// PoC-1 核心实验体：把 rmcp Streamable HTTP MCP 服务 nest 到 `/mcp`。
