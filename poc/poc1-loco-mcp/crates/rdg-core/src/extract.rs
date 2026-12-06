@@ -1,5 +1,6 @@
-//! 文本提取（PoC-5 起步面 + PoC-6 PDF）：纯文本直读 + HTML 去标签 +
-//! PDF 文本层（pdf-extract，servo-fetch 同款）。Office 家族与 OCR 后续。
+//! 文本提取（PoC-5/6 + PoC-8 OCR）：纯文本直读 + HTML 去标签 +
+//! PDF 文本层（pdf-extract）+ 图片 OCR（ppocr-rs，无文本层兜底）。
+//! Office 家族后续；扫描 PDF 整页渲染待 hayro 兼容（bytemuck 判例）。
 
 /// 按扩展名/content-type 提取纯文本。不支持的类型返回 None
 /// （调用方如实记 skipped，不硬失败）。
@@ -14,6 +15,15 @@ pub fn extract_text(filename: &str, content_type: &str, bytes: &[u8]) -> Option<
     let is_pdf = content_type.contains("application/pdf") || ext == "pdf";
     if is_pdf {
         return extract_pdf(bytes);
+    }
+    // 图片面：OCR 直读（PoC-8；引擎不可用/识别空 → None 如实 skip）
+    let is_image = matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "bmp" | "gif" | "webp" | "tiff" | "tif"
+    ) || content_type.starts_with("image/");
+    if is_image {
+        return crate::ocr::ocr_image_bytes(bytes).map(|lines| lines.join("
+"));
     }
     let text = std::str::from_utf8(bytes).ok()?;
     if is_html {

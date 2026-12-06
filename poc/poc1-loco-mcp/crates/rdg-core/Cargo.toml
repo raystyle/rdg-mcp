@@ -16,11 +16,15 @@ pdf-extract = "0.12"
 # 检索引擎（PoC-7 裁定：lancedb S3 解耦）：arrow 59 + lance 全家
 # 经 lancedb 传递；对象存储走 object_store
 lancedb = { version = "0.21", default-features = false }
+# OCR 兜底（PoC-8）：ppocr-rs 原生 CPU 内核 PP-OCRv6 + hayro 页渲染
+# （reader_rs 同款组合；ppocr rev 钉死同款）
+ppocr-rs = { git = "https://github.com/weidix/ppocr-rs", rev = "d07857c35457f90bb8df92e245f614cdc3d5e236" }
 # lancedb 传递依赖的同族版本（Arrow 类型经此构造批次；llms 判例：
 # 不同版本 arrow 类型不相容）
 arrow = "55"
 arrow-array = "55"
 futures = "0.3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }

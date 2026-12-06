@@ -4,5 +4,6 @@
 
 pub mod extract;
 pub mod fetch;
+pub mod ocr;
 pub mod search;
 pub mod storage;
