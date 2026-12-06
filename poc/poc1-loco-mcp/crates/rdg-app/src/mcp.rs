@@ -563,7 +563,7 @@ impl McpServer {
     }
 
     /// 启动采集任务（PoC-13：后台带状态任务式）。
-    #[tool(description = "Start a background collection job. Sources: arxiv (batch: comma/space separated ids or URLs), llms_txt (site's llms.txt URL — mirrors every linked page), github (repo URL — all its markdown). Returns job_id; poll collect_status. Re-running the same seed is idempotent (s3_key dedup).")]
+    #[tool(description = "Start a background collection job. Sources: arxiv (batch: comma/space separated ids or URLs), arxiv_search (query e.g. 'all:rust embedding' or 'ti:attention', optionally '<query>::<max>' up to 50), llms_txt (site's llms.txt URL — mirrors every linked page), github (repo URL — all its markdown). Returns job_id; poll collect_status. Re-running the same seed is idempotent (s3_key dedup).")]
     async fn collect_start(
         &self,
         Parameters(args): Parameters<CollectStartArgs>,
@@ -578,6 +578,14 @@ impl McpServer {
                     _span.mark_error("arxiv seed 为空（id 列表）");
                     return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
                         "arxiv seed: 逗号/空白分隔的 id 或 URL 列表".to_string(),
+                    )]));
+                }
+            }
+            "arxiv_search" => {
+                if seed.is_empty() {
+                    _span.mark_error("arxiv_search seed 为空（检索词）");
+                    return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                        "arxiv_search seed: arxiv 检索语法，如 all:rust embedding".to_string(),
                     )]));
                 }
             }
@@ -600,7 +608,9 @@ impl McpServer {
             other => {
                 _span.mark_error(&format!("未知源 {other}"));
                 return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
-                    format!("source 须 arxiv | llms_txt | github，不是 {other}"),
+                    format!(
+                        "source 须 arxiv | arxiv_search | llms_txt | github，不是 {other}"
+                    ),
                 )]));
             }
         }

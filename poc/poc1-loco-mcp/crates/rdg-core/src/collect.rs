@@ -101,6 +101,39 @@ pub async fn arxiv_batch(items: &str) -> Result<Collected, String> {
     Ok(Collected { urls, note })
 }
 
+/// arxiv 关键词检索（Atom API）→ pdf 直链批。
+/// `query` 形 `all:rust embedding` 或 `ti:attention`（arxiv 语法直传）；
+/// `max` 截 50（API 礼貌上限——3s 速率约束由调用方节流）。
+pub async fn arxiv_search(query: &str, max: u32) -> Result<Collected, String> {
+    let url = format!(
+        "https://export.arxiv.org/api/query?search_query={}&start=0&max_results={}&sortBy=relevance",
+        urlencoding::encode(query),
+        max.clamp(1, 50)
+    );
+    let fetched = fetch_url(&url).await?;
+    let text = String::from_utf8_lossy(&fetched.bytes);
+    // Atom 极简解析：<id>http://arxiv.org/abs/xxx</id> 逐条抽
+    let mut urls = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("<id>http://arxiv.org/abs/") {
+            let Some(id) = rest.strip_suffix("</id>") else {
+                continue;
+            };
+            if let Some(id) = arxiv_id(&format!("https://arxiv.org/abs/{id}")) {
+                urls.push(format!("https://arxiv.org/pdf/{id}"));
+            }
+        }
+    }
+    if urls.is_empty() {
+        return Err(format!("arxiv 检索无结果: {query}"));
+    }
+    Ok(Collected {
+        note: format!("arxiv 检索「{query}」: {} 篇", urls.len()),
+        urls,
+    })
+}
+
 /// llms.txt：读清单 → 展开相对链接为绝对直链。
 /// 只收 http(s) 与相对路径行；标注（H1/H2 标题）行跳过。
 pub async fn llms_txt(url: &str) -> Result<Collected, String> {

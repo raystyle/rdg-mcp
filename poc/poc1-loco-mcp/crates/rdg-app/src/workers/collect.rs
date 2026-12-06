@@ -37,6 +37,14 @@ impl BackgroundWorker<CollectWorkerArgs> for CollectWorker {
         // 展开（源专门分支；PoC-14 泛化：direct / zlib 单件任务也走这）
         let collected = match job.source.as_str() {
             "arxiv" => rdg_core::collect::arxiv_batch(&job.seed).await,
+            "arxiv_search" => {
+                // seed 形 `<query>::<max>`（无 :: 则 max=20）
+                let (q, m) = job
+                    .seed
+                    .split_once("::")
+                    .unwrap_or((job.seed.as_str(), "20"));
+                rdg_core::collect::arxiv_search(q, m.parse().unwrap_or(20)).await
+            }
             "llms_txt" => rdg_core::collect::llms_txt(&job.seed).await,
             "github" => rdg_core::collect::github(&job.seed).await,
             "direct" => Ok(rdg_core::collect::Collected {
