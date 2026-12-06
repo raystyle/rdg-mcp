@@ -25,9 +25,10 @@
   header .stats { color: var(--dim); font-size: 13px; }
   header .stats b { color: var(--accent); }
   #search {
-    flex: 0 0 320px; margin-left: auto;
+    flex: 0 0 340px; margin-left: auto;
     background: var(--panel); border: 1px solid #363c48; color: var(--text);
-    border-radius: 8px; padding: 8px 14px; font-size: 14px; outline: none;
+    border-radius: 8px; padding: 9px 14px; font-size: 14px; outline: none;
+    transition: border-color .15s;
   }
   #search:focus { border-color: var(--accent); }
   .tabs { display: flex; gap: 4px; padding: 12px 20px 0; }
@@ -117,13 +118,18 @@
   .hit .text { font-size: 13px; line-height: 1.6; color: #c8ccd2;
     overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3;
     -webkit-box-orient: vertical; }
+  #results .close-results {
+    margin-top: 4px; text-align: center; color: var(--dim); font-size: 12px;
+    cursor: pointer; user-select: none;
+  }
+  #results .close-results:hover { color: var(--text); }
 </style>
 </head>
 <body>
 <header>
   <h1>📚 rdg 书架</h1>
   <span class="stats" id="stats"></span>
-  <input id="search" placeholder="搜书架内容（语义+关键词）…">
+  <input id="search" placeholder="搜索书架内容（语义+关键词）…">
 </header>
 <div class="tabs">
   <div class="tab active" data-kind="all">全部</div>
@@ -133,7 +139,9 @@
   <div class="tab" data-kind="html">网页</div>
 </div>
 <main>
-  <div id="results"><h3 id="results-title"></h3><div id="hits"></div></div>
+  <div id="results"><h3 id="results-title"></h3><div id="hits"></div>
+    <div class="close-results" onclick="document.getElementById('results').classList.remove('open')">收起结果 ↑</div>
+  </div>
   <div class="grid" id="shelf"></div>
   <div id="empty" style="display:none">书架空空如也——用 collect_start 或 zlib_ingest 添加资料</div>
 </main>

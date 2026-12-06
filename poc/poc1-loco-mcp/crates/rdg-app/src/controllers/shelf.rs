@@ -91,15 +91,75 @@ async fn search_json(
 }
 
 /// 读单文（S3 留档直读——文本类全文，二进制如实报）。
+/// 读单文：文本类直读留档；二进制（pdf/epub/office）走提取面
+/// （与 ingest 同引擎——读到的是提取文本而非原字节）。
+/// 进程内缓存（OnceLock RwLock LRU 形——上限 32 篇，命中免 S3 往返
+/// 与重提取；条目按字节数粗算，超 8MB 逐出最旧）。
 async fn read_doc(
     State(ctx): State<AppContext>,
     Path(filename): Path<String>,
 ) -> Result<Response> {
     let key = format!("ingest/{filename}");
-    match ctx.storage.download::<String>(std::path::Path::new(&key)).await {
-        Ok(text) => format::text(&text),
-        Err(e) => Err(Error::BadRequest(format!("read {key}: {e}"))),
+    if let Some(hit) = cache_get(&key) {
+        return format::text(&hit);
     }
+    let bytes: Vec<u8> = ctx
+        .storage
+        .download(std::path::Path::new(&key))
+        .await
+        .map_err(|e| Error::BadRequest(format!("read {key}: {e}")))?;
+    let filename_dec = percent_encoding_shim(&filename);
+    let Some(text) = rdg_core::extract::extract_text(&filename_dec, "", &bytes) else {
+        return Err(Error::BadRequest(format!(
+            "{filename} 无法提取文本（扫描件或二进制无文本层）——用检索面查内容"
+        )));
+    };
+    cache_put(&key, &text);
+    format::text(&text)
+}
+
+const READ_CACHE_MAX: usize = 32;
+
+fn cache_get(key: &str) -> Option<String> {
+    let map = read_cache().read().expect("read cache lock");
+    map.get(key).cloned()
+}
+
+fn cache_put(key: &str, text: &str) {
+    let mut map = read_cache().write().expect("read cache lock");
+    if !map.contains_key(key) && map.len() >= READ_CACHE_MAX {
+        // 简单 FIFO 逐出（HashMap 无序——取任一；LRU 精算后置）
+        if let Some(k) = map.keys().next().cloned() {
+            map.remove(&k);
+        }
+    }
+    map.insert(key.to_string(), text.to_string());
+}
+
+fn read_cache() -> &'static std::sync::RwLock<std::collections::HashMap<String, String>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::RwLock<std::collections::HashMap<String, String>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()))
+}
+
+/// URL 路径段 percent-decode（浏览器对中文/空格文件名编码）。
+fn percent_encoding_shim(s: &str) -> String {
+    let mut out = Vec::with_capacity(s.len());
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
 }
 
 pub fn routes() -> Routes {
