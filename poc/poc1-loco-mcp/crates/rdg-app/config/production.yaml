@@ -39,6 +39,10 @@ server:
   host: <%= get_env(name="HOST") %>
   # Out of the box middleware configuration. to disable middleware you can changed the `enable` field to `false` of comment the middleware block
   middlewares:
+    # 上传大 PDF：body 上限放开（axum 默认 2MB 会截断 multipart）
+    limit_payload:
+      enable: true
+      body_limit: 500mb
 
 # Worker Configuration
 workers:
