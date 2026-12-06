@@ -602,7 +602,7 @@ async function openReader(b) {
     rPages = []; rPage = 0; updPager(); return;
   }
   rText = await r.text();
-  if (MD_EXTS.test(b.filename) && window.marked) {
+  if (window.marked && (MD_EXTS.test(b.filename) || looksMarkdown(rText))) {
     // markdown 全文排版（块级语法不被分页腰斩）；分页器隐藏
     rPages = []; rPage = 0; updPager(); $('r-pager').style.display = 'none';
     renderMd(rText);
@@ -621,6 +621,18 @@ async function openReader(b) {
 /* markdown 排版面（.md 与 anydoc 提取的 docx/odt/rtf——GFM 直渲） */
 const MD_EXTS = /\.(md|markdown|docx|odt|rtf)$/i;
 let mdRenderer = null;
+
+/* 内容嗅探：无扩展名/llms.txt 形文档按开头 2K 判 markdown 语法密度 */
+function looksMarkdown(text) {
+  const head = text.slice(0, 2048);
+  let score = 0;
+  if (/^#{1,6}\s+\S/m.test(head)) score++;
+  if (/^[-*+]\s+\S/m.test(head)) score++;
+  if (/\[[^\]]+\]\([^)]+\)/.test(head)) score++;
+  if (/^```/m.test(head)) score++;
+  if (/^\|.*\|/m.test(head)) score++;
+  return score >= 2;
+}
 
 function renderMd(text) {
   const body = $('r-body');
