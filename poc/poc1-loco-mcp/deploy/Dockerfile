@@ -42,6 +42,8 @@ COPY --from=builder /build/target/release/rdg-app-cli /app/rdg-app-cli
 COPY --from=builder /build/crates/rdg-app/config /app/config
 
 WORKDIR /app
+USER root
+RUN mkdir -p /app/data && chown -R rdg:rdg /app/data
 USER rdg
 
 # Loco 找 ./config（CWD 判例）；BINDING/MCP_ALLOWED_HOSTS/API_KEY/
