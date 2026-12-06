@@ -42,7 +42,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && useradd -m -u 1001 rdg
 
 COPY --from=builder /out/rdg-app-cli /app/rdg-app-cli
-COPY --from=chef /build/crates/rdg-app/config /app/config
+COPY --from=builder /build/crates/rdg-app/config /app/config
 
 WORKDIR /app
 USER root
