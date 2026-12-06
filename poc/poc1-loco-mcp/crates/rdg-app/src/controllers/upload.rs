@@ -9,20 +9,29 @@ use std::path::Path;
 const MAX_UPLOAD: usize = 50 * 1024 * 1024;
 
 /// 入库核心：S3 留档 + 提取 + 分块 + 索引（worker 与本 controller 共用）。
-/// 返回 (s3_key, chunks)；unsupported 类型留档不索引返回 (key, 0)。
+/// 返回 (s3_key, chunks, skipped)；entries 表 s3_key 唯一判重——
+/// 已入库同键跳过索引（skipped=true，chunks=既有计数）。
+/// unsupported 类型留档不索引返回 (key, 0, false)。
 pub async fn ingest_bytes(
     ctx: &AppContext,
     filename: &str,
     content_type: &str,
     bytes: &[u8],
-) -> Result<(String, usize), String> {
+) -> Result<(String, usize, bool), String> {
     let key = format!("ingest/{filename}");
+    // PoC-11 去重：同 s3_key 已入库即跳过（批量重跑安全）
+    if let Some(existing) =
+        crate::models::entries::Model::find_by_key(&ctx.db, &key).await.map_err(|e| e.to_string())?
+    {
+        return Ok((key, existing.chunks.max(0) as usize, true));
+    }
     ctx.storage
         .upload(Path::new(&key), &Bytes::copy_from_slice(bytes))
         .await
         .map_err(|e| format!("s3 upload: {e}"))?;
     let Some(text) = rdg_core::extract::extract_text(filename, content_type, bytes) else {
-        return Ok((key, 0));
+        upsert_entry(ctx, &key, filename, 0, "unsupported", false).await?;
+        return Ok((key, 0, false));
     };
     let chunks = rdg_core::extract::chunk_text(&text, 2000);
     let rows: Vec<(String, Vec<f32>, String)> = chunks
@@ -48,7 +57,64 @@ pub async fn ingest_bytes(
         }
         None => 0,
     };
-    Ok((key, n))
+    let kind = kind_of(filename, content_type);
+    let embedded = n > 0;
+    upsert_entry(ctx, &key, filename, n as i32, kind, embedded).await?;
+    Ok((key, n, false))
+}
+
+/// 内容归类（entries.kind）。
+fn kind_of(filename: &str, content_type: &str) -> &'static str {
+    let ext = filename.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "pdf" => "pdf",
+        "html" | "htm" => "html",
+        "png" | "jpg" | "jpeg" | "bmp" | "gif" | "webp" | "tiff" | "tif" => "image",
+        "txt" | "md" | "markdown" => "text",
+        _ if content_type.contains("text/html") => "html",
+        _ if content_type.starts_with("image/") => "image",
+        _ => "text",
+    }
+}
+
+/// 落/更 entries 行（s3_key 唯一；并发插入撞唯一约束如实报错）。
+async fn upsert_entry(
+    ctx: &AppContext,
+    key: &str,
+    filename: &str,
+    chunks: i32,
+    kind: &str,
+    embedded: bool,
+) -> Result<(), String> {
+    use crate::models::entries;
+    let now = chrono::Utc::now();
+    let entry = match entries::Model::find_by_key(&ctx.db, key)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        Some(m) => entries::ActiveModel {
+            id: sea_orm::Set(m.id),
+            chunks: sea_orm::Set(chunks),
+            embedded: sea_orm::Set(embedded),
+            updated_at: sea_orm::Set(now.into()),
+            ..Default::default()
+        },
+        None => entries::ActiveModel {
+            s3_key: sea_orm::Set(key.to_string()),
+            filename: sea_orm::Set(filename.to_string()),
+            chunks: sea_orm::Set(chunks),
+            kind: sea_orm::Set(kind.to_string()),
+            embedded: sea_orm::Set(embedded),
+            created_at: sea_orm::Set(now.into()),
+            updated_at: sea_orm::Set(now.into()),
+            ..Default::default()
+        },
+    };
+    entry
+        .update(&ctx.db)
+        .await
+        .map_err(|e| format!("entries upsert: {e}"))?;
+    Ok(())
 }
 
 async fn upload(
@@ -72,20 +138,23 @@ async fn upload(
         let data = field
             .bytes()
             .await
-            .map_err(|e| Error::BadRequest(format!("read field: {e}")))?;
-        if data.len() > MAX_UPLOAD {
+            .map_err(|e| Error::BadRequest(format!("read field: {e}")))?
+            .to_vec();
+        let bytes = data.as_slice();
+        if bytes.len() > MAX_UPLOAD {
             return Err(Error::BadRequest(format!(
                 "file too large: {} > {MAX_UPLOAD}",
-                data.len()
+                bytes.len()
             )));
         }
-        let (key, n) = ingest_bytes(&ctx, &filename, &content_type, &data)
+        let (key, n, skipped) = ingest_bytes(&ctx, &filename, &content_type, bytes)
             .await
             .map_err(Error::Message)?;
         ingested.push(serde_json::json!({
             "file": filename,
             "s3_key": key,
             "chunks": n,
+            "skipped": skipped,
         }));
     }
     format::json(serde_json::json!({ "uploaded": ingested }))
