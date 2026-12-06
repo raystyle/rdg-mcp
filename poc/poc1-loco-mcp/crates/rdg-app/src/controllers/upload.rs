@@ -88,32 +88,38 @@ async fn upsert_entry(
 ) -> Result<(), String> {
     use crate::models::entries;
     let now = chrono::Utc::now();
-    let entry = match entries::Model::find_by_key(&ctx.db, key)
+    let existing = entries::Model::find_by_key(&ctx.db, key)
         .await
-        .map_err(|e| e.to_string())?
-    {
-        Some(m) => entries::ActiveModel {
-            id: sea_orm::Set(m.id),
-            chunks: sea_orm::Set(chunks),
-            embedded: sea_orm::Set(embedded),
-            updated_at: sea_orm::Set(now.into()),
-            ..Default::default()
-        },
-        None => entries::ActiveModel {
-            s3_key: sea_orm::Set(key.to_string()),
-            filename: sea_orm::Set(filename.to_string()),
-            chunks: sea_orm::Set(chunks),
-            kind: sea_orm::Set(kind.to_string()),
-            embedded: sea_orm::Set(embedded),
-            created_at: sea_orm::Set(now.into()),
-            updated_at: sea_orm::Set(now.into()),
-            ..Default::default()
-        },
-    };
-    entry
-        .update(&ctx.db)
-        .await
-        .map_err(|e| format!("entries upsert: {e}"))?;
+        .map_err(|e| e.to_string())?;
+    match existing {
+        Some(m) => {
+            entries::ActiveModel {
+                id: sea_orm::Set(m.id),
+                chunks: sea_orm::Set(chunks),
+                embedded: sea_orm::Set(embedded),
+                updated_at: sea_orm::Set(now.into()),
+                ..Default::default()
+            }
+            .update(&ctx.db)
+            .await
+            .map_err(|e| format!("entries update: {e}"))?;
+        }
+        None => {
+            entries::ActiveModel {
+                s3_key: sea_orm::Set(key.to_string()),
+                filename: sea_orm::Set(filename.to_string()),
+                chunks: sea_orm::Set(chunks),
+                kind: sea_orm::Set(kind.to_string()),
+                embedded: sea_orm::Set(embedded),
+                created_at: sea_orm::Set(now.into()),
+                updated_at: sea_orm::Set(now.into()),
+                ..Default::default()
+            }
+            .insert(&ctx.db)
+            .await
+            .map_err(|e| format!("entries insert: {e}"))?;
+        }
+    }
     Ok(())
 }
 
