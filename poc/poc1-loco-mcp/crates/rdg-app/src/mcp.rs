@@ -73,6 +73,39 @@ impl McpServer {
     }
 }
 
+/// 落任务行 + 派 CollectWorker（统一后台任务入口——PoC-14）。
+/// 返回 job_id。
+async fn spawn_job(
+    server: &McpServer,
+    source: &str,
+    seed: &str,
+) -> Result<i32, rmcp::ErrorData> {
+    use sea_orm::ActiveModelTrait;
+    let now = chrono::Utc::now();
+    let job = crate::models::collect_jobs::ActiveModel {
+        source: sea_orm::Set(source.to_string()),
+        seed: sea_orm::Set(seed.to_string()),
+        status: sea_orm::Set("pending".to_string()),
+        progress: sea_orm::Set(0),
+        total: sea_orm::Set(0),
+        error: sea_orm::Set(None),
+        created_at: sea_orm::Set(now.into()),
+        updated_at: sea_orm::Set(now.into()),
+        ..Default::default()
+    };
+    let job = job
+        .insert(&server.ctx.db)
+        .await
+        .map_err(|e| rmcp::ErrorData::internal_error(format!("job insert: {e}"), None))?;
+    crate::workers::collect::CollectWorker::perform_later(
+        &server.ctx,
+        crate::workers::collect::CollectWorkerArgs { job_id: job.id },
+    )
+    .await
+    .map_err(|e| rmcp::ErrorData::internal_error(format!("enqueue: {e}"), None))?;
+    Ok(job.id)
+}
+
 /// echo 工具参数。
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct EchoArgs {
@@ -115,14 +148,6 @@ pub struct DownloadIngestArgs {
 pub struct DeleteDocArgs {
     /// 入库文件名（chunk id 前缀，如 python docker handbook.pdf）。
     pub filename: String,
-}
-
-/// collect_and_ingest 工具参数。
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct CollectArgs {
-    /// 种子 URL：arxiv abs/pdf 页、站点 llms.txt、GitHub 仓地址。
-    /// 非三源 URL 回落单直链入库（同 download_and_ingest）。
-    pub url: String,
 }
 
 /// zlib_search 工具参数。
@@ -318,7 +343,8 @@ impl McpServer {
     }
 
     /// 下载入库（核心回路）：直链 → S3 留档 → 提取分块 → 索引。
-    #[tool(description = "Download a document URL (txt/md/html/pdf), archive it to S3, extract text, chunk and index it. Runs in background; check ingest_status. Returns queued: true.")]
+    /// PoC-14 起转任务式（带状态可查）。
+    #[tool(description = "Download a document URL (txt/md/html/pdf), archive it to S3, extract text, chunk and index it. Runs as a tracked background job. Returns job_id; poll collect_status.")]
     async fn download_and_ingest(
         &self,
         Parameters(args): Parameters<DownloadIngestArgs>,
@@ -330,75 +356,18 @@ impl McpServer {
                 "url must be http/https direct link".to_string(),
             )]));
         }
-        crate::workers::ingest::IngestWorker::perform_later(
-            &self.ctx,
-            crate::workers::ingest::IngestWorkerArgs { url: args.url },
-        )
-        .await
-        .map_err(|e| rmcp::ErrorData::internal_error(format!("enqueue: {e}"), None))?;
+        let job_id = spawn_job(self, "direct", &args.url).await?;
         Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
             serde_json::to_string_pretty(&serde_json::json!({
-                "queued": true,
-                "hint": "poll ingest_status; then search_content",
+                "job_id": job_id,
+                "hint": "poll collect_status",
             }))
             .unwrap_or_default(),
         )]))
     }
 
-    /// 采集入库（PoC-12）：arxiv / llms.txt / GitHub 三源展开为直链
-    /// 批，逐个入队既有 ingest 管线（s3_key 去重——重复采集 = 刷新）。
-    #[tool(description = "Collect from a seed URL into the library. Sources: arxiv (abs/pdf page -> paper PDF), llms.txt (site doc listing -> every page), GitHub (repo -> README + all markdown). Non-matching URLs fall back to direct download. Re-collection is idempotent (s3_key dedup). Returns queued URL count and note.")]
-    async fn collect_and_ingest(
-        &self,
-        Parameters(args): Parameters<CollectArgs>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        let mut _span = ToolSpan::start("collect_and_ingest");
-        if !args.url.starts_with("http://") && !args.url.starts_with("https://") {
-            _span.mark_error("url must be http/https");
-            return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
-                "url must be http/https".to_string(),
-            )]));
-        }
-        // 展开失败（如 GitHub API 限流）如实返回——采集器不吞错
-        let collected = match rdg_core::collect::collect(&args.url).await {
-            Ok(Some(c)) => c,
-            Ok(None) => {
-                // 非三源：回落单直链（与 download_and_ingest 同路）
-                return self.download_and_ingest(Parameters(DownloadIngestArgs {
-                    url: args.url,
-                }))
-                .await;
-            }
-            Err(e) => {
-                _span.mark_error(&e);
-                return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
-                    format!("collect failed: {e}"),
-                )]));
-            }
-        };
-        let total = collected.urls.len();
-        for url in collected.urls {
-            crate::workers::ingest::IngestWorker::perform_later(
-                &self.ctx,
-                crate::workers::ingest::IngestWorkerArgs { url },
-            )
-            .await
-            .map_err(|e| rmcp::ErrorData::internal_error(format!("enqueue: {e}"), None))?;
-        }
-        _span
-            .span
-            .add_event("queued".to_string(), vec![opentelemetry::KeyValue::new("urls", total as i64)]);
-        Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
-            serde_json::to_string_pretty(&serde_json::json!({
-                "queued": total,
-                "note": collected.note,
-                "hint": "poll ingest_status; re-collect is idempotent",
-            }))
-            .unwrap_or_default(),
-        )]))
-    }
-
-    /// Z-Library 检索（PoC-12b：EAPI 原生协议）。    #[tool(description = "Search Z-Library books via native EAPI protocol. Returns id:hash references, titles, authors, year, extension, size. Login: RDG_ZLIB_EMAIL/PASSWORD env or session file; session-expired errors are reported as such.")]
+    /// Z-Library 检索（PoC-12b：EAPI 原生协议）。
+    #[tool(description = "Search Z-Library books via native EAPI protocol. Returns id:hash references, titles, authors, year, extension, size. Login: RDG_ZLIB_EMAIL/PASSWORD env or session file; session-expired errors are reported as such.")]
     async fn zlib_search(
         &self,
         Parameters(args): Parameters<ZlibSearchArgs>,
@@ -458,8 +427,8 @@ impl McpServer {
         )]))
     }
 
-    /// Z-Library 下载入库（PoC-12b：EAPI 下载直通 ingest 管线）。
-    #[tool(description = "Download a Z-Library book by id:hash reference (from zlib_search) and ingest it: S3 archive + text extraction + e5 index. PDF is searchable immediately; epub/mobi extraction is planned. Returns chunks count.")]
+    /// Z-Library 下载入库（PoC-14：转后台任务式）。
+    #[tool(description = "Download a Z-Library book by id:hash reference (from zlib_search) and ingest it: S3 archive + text extraction + e5 index. Runs as a tracked background job (download can take minutes). Returns job_id; poll collect_status.")]
     async fn zlib_ingest(
         &self,
         Parameters(args): Parameters<ZlibIngestArgs>,
@@ -471,35 +440,17 @@ impl McpServer {
                 "reference must be id:hash (from zlib_search)".to_string(),
             )]));
         };
-        let client = match rdg_core::zlib::EapiClient::ready().await {
-            Ok(c) => c,
-            Err(e) => {
-                _span.mark_error(&e.to_string());
-                return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
-                    format!("zlib: {e}"),
-                )]));
-            }
-        };
-        let (filename, content_type, bytes) = match client.download(id, hash).await {
-            Ok(d) => d,
-            Err(e) => {
-                _span.mark_error(&e.to_string());
-                return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
-                    format!("zlib download: {e}"),
-                )]));
-            }
-        };
-        let (key, n, skipped) = crate::controllers::upload::ingest_bytes(
-            &self.ctx, &filename, &content_type, &bytes,
-        )
-        .await
-        .map_err(|e| rmcp::ErrorData::internal_error(format!("ingest: {e}"), None))?;
+        if id.is_empty() || hash.is_empty() {
+            _span.mark_error("reference must be id:hash");
+            return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                "reference must be id:hash (from zlib_search)".to_string(),
+            )]));
+        }
+        let job_id = spawn_job(self, "zlib", &args.reference).await?;
         Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
             serde_json::to_string_pretty(&serde_json::json!({
-                "s3_key": key,
-                "chunks": n,
-                "skipped": skipped,
-                "hint": "search_content to query the new book",
+                "job_id": job_id,
+                "hint": "poll collect_status",
             }))
             .unwrap_or_default(),
         )]))
@@ -565,39 +516,17 @@ impl McpServer {
                 )]));
             }
         }
-        // 落任务行 + 派 worker
-        use sea_orm::ActiveModelTrait;
-        let now = chrono::Utc::now();
-        let job = crate::models::collect_jobs::ActiveModel {
-            source: sea_orm::Set(source),
-            seed: sea_orm::Set(seed),
-            status: sea_orm::Set("pending".to_string()),
-            progress: sea_orm::Set(0),
-            total: sea_orm::Set(0),
-            error: sea_orm::Set(None),
-            created_at: sea_orm::Set(now.into()),
-            updated_at: sea_orm::Set(now.into()),
-            ..Default::default()
-        };
-        let job = job
-            .insert(&self.ctx.db)
-            .await
-            .map_err(|e| rmcp::ErrorData::internal_error(format!("job insert: {e}"), None))?;
-        crate::workers::collect::CollectWorker::perform_later(
-            &self.ctx,
-            crate::workers::collect::CollectWorkerArgs { job_id: job.id },
-        )
-        .await
-        .map_err(|e| rmcp::ErrorData::internal_error(format!("enqueue: {e}"), None))?;
+        // 落任务行 + 派 worker（统一 spawn_job 面）
+        let job_id = spawn_job(self, &source, &seed).await?;
         _span.span.add_event(
             "job".to_string(),
-            vec![opentelemetry::KeyValue::new("job_id", job.id as i64)],
+            vec![opentelemetry::KeyValue::new("job_id", job_id as i64)],
         );
         Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
             serde_json::to_string_pretty(&serde_json::json!({
-                "job_id": job.id,
-                "source": job.source,
-                "status": job.status,
+                "job_id": job_id,
+                "source": source,
+                "status": "pending",
                 "hint": "poll collect_status",
             }))
             .unwrap_or_default(),

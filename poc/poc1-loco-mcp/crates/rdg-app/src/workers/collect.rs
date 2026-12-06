@@ -34,11 +34,16 @@ impl BackgroundWorker<CollectWorkerArgs> for CollectWorker {
         else {
             return Ok(()); // 行已删——幂等退出
         };
-        // 展开（源专门分支）
+        // 展开（源专门分支；PoC-14 泛化：direct / zlib 单件任务也走这）
         let collected = match job.source.as_str() {
             "arxiv" => rdg_core::collect::arxiv_batch(&job.seed).await,
             "llms_txt" => rdg_core::collect::llms_txt(&job.seed).await,
             "github" => rdg_core::collect::github(&job.seed).await,
+            "direct" => Ok(rdg_core::collect::Collected {
+                urls: vec![job.seed.clone()],
+                note: "direct".into(),
+            }),
+            "zlib" => zlib_direct(self, args.job_id, &job.seed).await,
             other => Err(format!("未知采集源: {other}")),
         };
         let collected = match collected {
@@ -72,6 +77,35 @@ impl BackgroundWorker<CollectWorkerArgs> for CollectWorker {
         tracing::info!(job = args.job_id, source = %job.source, queued = progress, total, "collect job finished");
         Ok(())
     }
+}
+
+/// zlib 单件任务（PoC-14）：seed = id:hash——下载在 worker 内完成
+/// （下载即入库，不走 IngestWorker 二次下载），结果直落 entries。
+/// 进度经 collect_jobs 状态面回写。
+async fn zlib_direct(
+    worker: &CollectWorker,
+    job_id: i32,
+    seed: &str,
+) -> Result<rdg_core::collect::Collected, String> {
+    let Some((id, hash)) = seed.split_once(':') else {
+        return Err(format!("zlib seed 须 id:hash，不是 {seed}"));
+    };
+    let client = rdg_core::zlib::EapiClient::ready()
+        .await
+        .map_err(|e| e.to_string())?;
+    let (filename, content_type, bytes) = client
+        .download(id, hash)
+        .await
+        .map_err(|e| e.to_string())?;
+    let (key, n, skipped) =
+        crate::controllers::upload::ingest_bytes(&worker.ctx, &filename, &content_type, &bytes)
+            .await?;
+    let _ = key;
+    tracing::info!(job = job_id, filename = %filename, chunks = n, skipped, "zlib job ingested");
+    Ok(rdg_core::collect::Collected {
+        urls: vec![seed.to_string()],
+        note: format!("zlib {filename}: {n} chunks"),
+    })
 }
 
 async fn set_status(

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "rdg": {
+      "type": "streamableHttp",
+      "url": "http://lan-linux.ts.d3fend.cn:8791/mcp"
+    }
+  }
+}
