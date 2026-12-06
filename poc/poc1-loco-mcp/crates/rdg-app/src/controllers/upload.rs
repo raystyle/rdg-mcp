@@ -107,19 +107,6 @@ fn kind_of(filename: &str, content_type: &str) -> &'static str {
     }
 }
 
-/// 落/更 entries 行（s3_key 唯一；并发插入撞唯一约束如实报错）。
-/// title 可选（zlib/arxiv 等带书名的采集面传入；缺省回落 filename）。
-async fn upsert_entry(
-    ctx: &AppContext,
-    key: &str,
-    filename: &str,
-    chunks: i32,
-    kind: &str,
-    embedded: bool,
-) -> Result<(), String> {
-    upsert_entry_meta(ctx, key, filename, &DocMeta::default(), chunks, kind, embedded).await
-}
-
 /// 文档元数据（Zotero 形字段子集——采集面自带时填，缺省 None）。
 #[derive(Default, Clone)]
 pub struct DocMeta {

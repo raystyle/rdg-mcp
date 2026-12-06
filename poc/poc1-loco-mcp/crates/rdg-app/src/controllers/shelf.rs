@@ -9,6 +9,8 @@ use serde::Deserialize;
 
 static FOLIATE_ASSETS: include_dir::Dir<'_> =
     include_dir!("$CARGO_MANIFEST_DIR/assets/foliate-js");
+static VENDOR_ASSETS: include_dir::Dir<'_> =
+    include_dir!("$CARGO_MANIFEST_DIR/assets/vendor");
 
 /// 书架页（编译期内嵌单文件——无静态目录依赖）。
 async fn shelf_page() -> Result<Html<&'static str>> {
@@ -31,6 +33,19 @@ async fn foliate_asset(
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    };
+    bytes_response(file.contents(), ct)
+}
+
+/// 第三方静态资产（marked 等——与 foliate-js 同 include_dir 形）。
+async fn vendor_asset(axum::extract::Path(path): axum::extract::Path<String>) -> Result<Response> {
+    let Some(file) = VENDOR_ASSETS.get_file(&path) else {
+        return Err(Error::NotFound);
+    };
+    let ct = match path.rsplit('.').next().unwrap_or("") {
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
         _ => "application/octet-stream",
     };
     bytes_response(file.contents(), ct)
@@ -257,6 +272,7 @@ pub fn routes() -> Routes {
     Routes::new()
         .add("/", get(shelf_page))
         .add("/foliate/{*path}", get(foliate_asset))
+        .add("/vendor/{*path}", get(vendor_asset))
         .add("/api/shelf", get(shelf_json))
         .add("/api/search", post(search_json))
         .add("/api/read/{*filename}", get(read_doc))

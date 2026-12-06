@@ -261,9 +261,37 @@
     flex: 1; overflow-y: auto; max-width: 780px; margin: 0 auto;
     width: 100%; padding: 40px 48px 80px;
     font-size: 15.5px; line-height: 2; color: #d4d7dc;
-    white-space: pre-wrap; word-break: break-word;
+    word-break: break-word;
   }
-  #r-body.loading { color: var(--dim); font-style: italic; }
+  /* 纯文本态保留 pre-wrap；markdown 态走排版元素 */
+  #r-body.plain { white-space: pre-wrap; }
+  #r-body.loading { color: var(--dim); font-style: italic; white-space: pre-wrap; }
+  /* markdown 排版（GitHub 读态形——Foliate 同款阅读舒适度） */
+  #r-body h1, #r-body h2 { font-size: 22px; margin: 36px 0 14px; line-height: 1.4;
+    padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+  #r-body h3, #r-body h4 { font-size: 18px; margin: 28px 0 10px; line-height: 1.4; }
+  #r-body h5, #r-body h6 { font-size: 15.5px; margin: 24px 0 8px; color: var(--dim); }
+  #r-body p { margin: 10px 0; }
+  #r-body ul, #r-body ol { padding-left: 28px; margin: 10px 0; }
+  #r-body li { margin: 4px 0; }
+  #r-body blockquote { margin: 14px 0; padding: 6px 16px; color: #b9bec6;
+    border-left: 3px solid var(--faint); background: var(--fill-secondary);
+    border-radius: 0 6px 6px 0; }
+  #r-body code { font-family: ui-monospace, Consolas, monospace; font-size: .88em;
+    background: var(--fill-tertiary); border-radius: 4px; padding: 1px 5px; }
+  #r-body pre { background: #161920; border: 1px solid var(--border);
+    border-radius: 8px; padding: 14px 18px; overflow-x: auto; margin: 14px 0;
+    line-height: 1.6; }
+  #r-body pre code { background: none; padding: 0; font-size: 13px; }
+  #r-body table { border-collapse: collapse; margin: 16px 0; font-size: 14px;
+    display: block; overflow-x: auto; }
+  #r-body th, #r-body td { border: 1px solid var(--border); padding: 6px 12px; text-align: left; }
+  #r-body th { background: var(--fill-tertiary); font-weight: 600; }
+  #r-body tr:nth-child(even) td { background: var(--fill-secondary); }
+  #r-body hr { border: none; border-top: 1px solid var(--border); margin: 26px 0; }
+  #r-body a { color: var(--accent); text-decoration: none; }
+  #r-body a:hover { text-decoration: underline; }
+  #r-body img { max-width: 100%; border-radius: 8px; }
   #r-pager {
     height: 44px; flex: none;
     background: rgba(34,38,46,.95); backdrop-filter: blur(8px);
@@ -349,6 +377,7 @@
   </div>
 </div>
 
+<script src="/vendor/marked.min.js"></script>
 <script>
 const PAL = ['#5d5f8d','#6d5f8d','#5f6d8d','#5f8d87','#8d5f6b','#6b8d5f','#8d7a5f','#5f7a8d','#7d5f8d','#5f8d6b'];
 const KIND_LABEL = {pdf:'PDF', ebook:'电子书', text:'文档', html:'网页', image:'图片', unsupported:'—'};
@@ -561,34 +590,75 @@ async function openReader(b) {
     }
     return;
   }
-  // 纯文本/无扩展名：字符分页兜底
+  // markdown / 纯文本：字符分页（.md 及 anydoc 提取态走 marked 排版）
   foliateTeardown();
   setReaderMode('text');
   $('r-iframe').src = 'about:blank';
   body.className = 'loading'; body.textContent = '加载中…';
   const r = await fetch(`/api/read/${encodeURIComponent(b.filename)}`);
   if (!r.ok) {
-    body.className = '';
+    body.className = 'plain';
     body.textContent = `读取失败（${r.status}）——此资料无文本层，用检索面查询内容`;
     rPages = []; rPage = 0; updPager(); return;
   }
   rText = await r.text();
-  rPages = [];
-  for (let i = 0; i < rText.length; i += CHARS_PER_PAGE)
-    rPages.push(rText.slice(i, i + CHARS_PER_PAGE));
-  rPage = 0;
-  body.className = '';
-  body.textContent = rPages[0] || '（空文档）';
-  updPager();
+  if (MD_EXTS.test(b.filename) && window.marked) {
+    // markdown 全文排版（块级语法不被分页腰斩）；分页器隐藏
+    rPages = []; rPage = 0; updPager(); $('r-pager').style.display = 'none';
+    renderMd(rText);
+  } else {
+    // 纯文本：字符分页
+    $('r-pager').style.display = '';
+    rPages = [];
+    for (let i = 0; i < rText.length; i += CHARS_PER_PAGE)
+      rPages.push(rText.slice(i, i + CHARS_PER_PAGE));
+    rPage = 0;
+    renderPage();
+    updPager();
+  }
   body.scrollTop = 0;
 }
+/* markdown 排版面（.md 与 anydoc 提取的 docx/odt/rtf——GFM 直渲） */
+const MD_EXTS = /\.(md|markdown|docx|odt|rtf)$/i;
+let mdRenderer = null;
+
+function renderMd(text) {
+  const body = $('r-body');
+  if (!mdRenderer) mdRenderer = new window.marked.Marked({ gfm: true, breaks: false });
+  const clean = sanitizeLite(mdRenderer.parse(text) || '');
+  body.className = '';
+  body.innerHTML = clean || '（空文档）';
+}
+
+/* 轻量消毒：marked 不消毒，采集文档不可信——剥脚本/事件/危险协议 */
+function sanitizeLite(html) {
+  const box = document.createElement('div');
+  box.innerHTML = html;
+  for (const el of [...box.querySelectorAll('script,iframe,object,embed,link,meta')]) el.remove();
+  for (const el of box.querySelectorAll('*')) {
+    for (const attr of [...el.attributes]) {
+      const n = attr.name.toLowerCase(), v = (attr.value || '').trim().toLowerCase();
+      if (n.startsWith('on') || v.startsWith('javascript:') || v.startsWith('data:text/html'))
+        el.removeAttribute(attr.name);
+    }
+  }
+  for (const a of box.querySelectorAll('a[href]')) a.target = '_blank';
+  return box.innerHTML;
+}
+
+function renderPage() {
+  const body = $('r-body');
+  body.className = 'plain';
+  body.textContent = rPages[rPage] || '（空文档）';
+}
+
 function updPager() {
   $('pg-info').textContent = `${rPage+1} / ${Math.max(rPages.length,1)}`;
   $('pg-prev').disabled = rPage <= 0;
   $('pg-next').disabled = rPage >= rPages.length - 1;
 }
-$('pg-prev').onclick = () => { if (rPage>0) { rPage--; $('r-body').textContent = rPages[rPage]; updPager(); } };
-$('pg-next').onclick = () => { if (rPage<rPages.length-1) { rPage++; $('r-body').textContent = rPages[rPage]; updPager(); } };
+$('pg-prev').onclick = () => { if (rPage>0) { rPage--; renderPage(); updPager(); } };
+$('pg-next').onclick = () => { if (rPage<rPages.length-1) { rPage++; renderPage(); updPager(); } };
 $('r-back').onclick = () => { document.body.classList.remove('reading'); foliateTeardown(); };
 $('r-copy').onclick = () => navigator.clipboard?.writeText(`@rdg://doc/${sel?.filename||''}`);
 document.addEventListener('keydown', e => {
