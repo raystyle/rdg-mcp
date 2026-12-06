@@ -234,6 +234,13 @@
     overflow: hidden; background: var(--bg);
   }
   body.reading #reader { display: flex; }
+  /* 三分派互斥（data-mode 控制——文本态下 foliate/iframe 不占位） */
+  #r-body, #r-pager, #r-iframe, #r-foliate { display: none; }
+  #reader[data-mode="text"] #r-body { display: block; }
+  #reader[data-mode="text"] #r-pager { display: flex; }
+  #reader[data-mode="pdf"] #r-iframe { display: block; }
+  #reader[data-mode="foliate"] #r-foliate { display: block; }
+  #reader:not([data-mode]) #r-body { display: block; }
   #r-bar {
     display: flex; align-items: center; gap: 10px; padding: 10px 24px;
     border-bottom: 1px solid var(--border); background: var(--panel);
@@ -332,8 +339,8 @@
     <span class="r-title" id="r-title"></span>
     <button id="r-copy" title="复制 MCP 引用">❝ 引用</button>
   </div>
-  <iframe id="r-iframe" style="display:none;flex:1;border:none;background:#2a2f39"></iframe>
-  <div id="r-foliate" style="display:none;flex:1;overflow:hidden"></div>
+  <iframe id="r-iframe" style="flex:1;border:none;background:#2a2f39"></iframe>
+  <div id="r-foliate" style="flex:1;overflow:hidden"></div>
   <div id="r-body" class="loading">加载中…</div>
   <div id="r-pager">
     <button id="pg-prev">上一页</button>
@@ -504,6 +511,18 @@ document.addEventListener('click', e => {
 const FOLIATE_EXTS = /\.(epub|mobi|azw3|fb2|cbz)$/i;
 let foliateView = null;
 
+function setReaderMode(mode) {
+  // data-mode 驱动三分派互斥（CSS 单一真源）
+  document.getElementById('reader').dataset.mode = mode;
+}
+function foliateTeardown() {
+  if (foliateView) {
+    try { foliateView.close(); } catch {}
+    foliateView.remove();
+    foliateView = null;
+  }
+  $('r-foliate').innerHTML = '';
+}
 async function openReader(b) {
   $('r-title').textContent = disp(b);
   document.body.classList.add('reading');
@@ -511,23 +530,20 @@ async function openReader(b) {
   const isPdf = /\.pdf$/i.test(b.filename);
   const isFoliate = FOLIATE_EXTS.test(b.filename);
 
-  // PDF：浏览器原生 pdf.js 查看器（iframe）——缩放/目录/搜索免费
+  // PDF：浏览器原生 pdf.js 查看器（iframe）
   if (isPdf) {
     foliateTeardown();
-    $('r-iframe').style.display = 'block';
+    setReaderMode('pdf');
     $('r-iframe').src = `/api/raw/${encodeURIComponent(b.filename)}`;
-    body.style.display = 'none'; $('r-pager').style.display = 'none';
     return;
   }
   // EPUB/MOBI/FB2/CBZ：foliate-js 真排版渲染
   if (isFoliate) {
-    body.style.display = 'none'; $('r-pager').style.display = 'none';
-    $('r-iframe').style.display = 'none'; $('r-iframe').src = 'about:blank';
+    foliateTeardown();
+    setReaderMode('foliate');
     const host = $('r-foliate');
-    host.style.display = 'block';
-    host.innerHTML = '<div class="loading" style="color:var(--dim);font-style:italic;padding:40px">加载中…</div>';
+    host.innerHTML = '<div style="color:var(--dim);font-style:italic;padding:40px">加载中…</div>';
     try {
-      foliateTeardown();
       if (!foliateView) {
         await import('/foliate/view.js');
         foliateView = document.createElement('foliate-view');
@@ -544,11 +560,10 @@ async function openReader(b) {
     }
     return;
   }
-  // 纯文本：字符分页（foliate 不支持的格式的兜底）
+  // 纯文本/无扩展名：字符分页兜底
   foliateTeardown();
-  $('r-iframe').style.display = 'none'; $('r-iframe').src = 'about:blank';
-  $('r-foliate').style.display = 'none';
-  body.style.display = 'block'; $('r-pager').style.display = 'flex';
+  setReaderMode('text');
+  $('r-iframe').src = 'about:blank';
   body.className = 'loading'; body.textContent = '加载中…';
   const r = await fetch(`/api/read/${encodeURIComponent(b.filename)}`);
   if (!r.ok) {
@@ -565,15 +580,6 @@ async function openReader(b) {
   body.textContent = rPages[0] || '（空文档）';
   updPager();
   body.scrollTop = 0;
-}
-function foliateTeardown() {
-  if (foliateView) {
-    try { foliateView.close(); } catch {}
-    foliateView.remove();
-    foliateView = null;
-  }
-  $('r-foliate').style.display = 'none';
-  $('r-foliate').innerHTML = '';
 }
 function updPager() {
   $('pg-info').textContent = `${rPage+1} / ${Math.max(rPages.length,1)}`;
