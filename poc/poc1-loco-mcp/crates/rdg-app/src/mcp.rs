@@ -24,16 +24,13 @@ impl McpServer {
         Self { ctx }
     }
 
-    /// 持锁执行闭包（lancedb 引擎挂 SharedStore 的 Mutex 里）。
-    fn with_engine<T>(
+    /// 取引擎 Arc（SharedStore；lance Table 内部自管并发，无锁读多写少）。
+    fn engine(
         &self,
-        f: impl FnOnce(&rdg_core::search::engine::Engine) -> T,
-    ) -> Option<T> {
-        let guard = self
-            .ctx
+    ) -> Option<std::sync::Arc<rdg_core::search::engine::Engine>> {
+        self.ctx
             .shared_store
-            .get_ref::<std::sync::Arc<rdg_core::search::engine::Engine>>()?;
-        Some(f(&guard))
+            .get::<std::sync::Arc<rdg_core::search::engine::Engine>>()
     }
 
     /// 引擎是否就位（未就位 = 启动时连接失败）。
@@ -89,13 +86,9 @@ impl McpServer {
         let db_ok = self.ctx.db.ping().await.is_ok();
         let has_queue = self.ctx.queue_provider.is_some();
         let engine = self.engine_ready();
-        let index_chunks = if engine {
-            self.with_engine(|e| {
-                futures::executor::block_on(lance_engine::count(&e.table)).unwrap_or(0)
-            })
-            .unwrap_or(0)
-        } else {
-            0
+        let index_chunks = match self.engine() {
+            Some(engine) => lance_engine::count(&engine.table).await.unwrap_or(0),
+            None => 0,
         };
         let payload = serde_json::json!({
             "app": env!("CARGO_CRATE_NAME"),
@@ -136,16 +129,21 @@ impl McpServer {
             args.id
         };
         let embedding = rdg_core::search::fake_embedding(&args.text, 64);
-        let result = self.with_engine(|e| {
-            futures::executor::block_on(async {
-                lance_engine::add_rows(
+        let result = match self.engine() {
+            Some(e) => {
+                let table = e.table.clone();
+                let added = lance_engine::add_rows(
                     &e.table,
                     vec![(id.clone(), embedding, args.text.clone())],
                 )
-                .await?;
-                lance_engine::count(&e.table).await
-            })
-        });
+                .await;
+                Some(match added {
+                    Ok(()) => lance_engine::count(&table).await,
+                    Err(err) => Err(err),
+                })
+            }
+            None => None,
+        };
         match result {
             Some(Ok(total)) => Ok(CallToolResult::success(vec![
                 rmcp::model::ContentBlock::text(
@@ -180,14 +178,17 @@ impl McpServer {
             "vector" => Some(rdg_core::search::SearchMode::Vector),
             _ => None, // auto 与 hybrid 同路（两路融合）
         };
-        let result = self.with_engine(|e| {
-            futures::executor::block_on(async {
-                match search_mode {
-                    Some(m) => lance_engine::search(&e.table, m, query, &embedding, top_k).await,
-                    None => lance_engine::search_hybrid(&e.table, query, &embedding, top_k).await,
-                }
-            })
-        });
+        let result = match self.engine() {
+            Some(engine) => {
+                let table = engine.table.clone();
+                let r = match search_mode {
+                    Some(m) => lance_engine::search(&table, m, query, &embedding, top_k).await,
+                    None => lance_engine::search_hybrid(&table, query, &embedding, top_k).await,
+                };
+                Some(r)
+            }
+            None => None,
+        };
         let hits = match result {
             Some(Ok(h)) => h,
             Some(Err(err)) => {
@@ -241,13 +242,9 @@ impl McpServer {
     #[tool(description = "Ingest pipeline stats: completed/failed counts and current index size.")]
     async fn ingest_status(&self) -> Result<CallToolResult, rmcp::ErrorData> {
         let stats = &crate::workers::ingest::INGEST_STATS;
-        let index_chunks = if self.engine_ready() {
-            self.with_engine(|e| {
-                futures::executor::block_on(lance_engine::count(&e.table)).unwrap_or(0)
-            })
-            .unwrap_or(0)
-        } else {
-            0
+        let index_chunks = match self.engine() {
+            Some(engine) => lance_engine::count(&engine.table).await.unwrap_or(0),
+            None => 0,
         };
         let payload = serde_json::json!({
             "completed": stats.completed.load(std::sync::atomic::Ordering::Relaxed),

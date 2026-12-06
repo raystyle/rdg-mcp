@@ -26,30 +26,29 @@ pub async fn ingest_bytes(
         return Ok((key, 0));
     };
     let chunks = rdg_core::extract::chunk_text(&text, 2000);
-    let n = ctx
-        .shared_store
-        .get_ref::<std::sync::Arc<rdg_core::search::engine::Engine>>()
-        .map(|guard| {
-            let engine = &*guard;
-            let rows: Vec<(String, Vec<f32>, String)> = chunks
-                .iter()
-                .enumerate()
-                .map(|(i, chunk)| {
-                    (
-                        format!("{filename}#{i}"),
-                        rdg_core::search::fake_embedding(chunk, 64),
-                        chunk.clone(),
-                    )
-                })
-                .collect();
-            futures::executor::block_on(rdg_core::search::lance::add_rows(
-                &engine.table,
-                rows,
-            ))
-            .map(|_| chunks.len())
-            .unwrap_or(0)
+    let rows: Vec<(String, Vec<f32>, String)> = chunks
+        .iter()
+        .enumerate()
+        .map(|(i, chunk)| {
+            (
+                format!("{filename}#{i}"),
+                rdg_core::search::fake_embedding(chunk, 64),
+                chunk.clone(),
+            )
         })
-        .unwrap_or(0);
+        .collect();
+    let n = match ctx
+        .shared_store
+        .get::<std::sync::Arc<rdg_core::search::engine::Engine>>()
+    {
+        Some(engine) => {
+            rdg_core::search::lance::add_rows(&engine.table, rows)
+                .await
+                .map(|_| chunks.len())
+                .unwrap_or(0)
+        }
+        None => 0,
+    };
     Ok((key, n))
 }
 

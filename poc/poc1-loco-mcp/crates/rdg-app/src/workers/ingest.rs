@@ -66,30 +66,30 @@ impl BackgroundWorker<IngestWorkerArgs> for IngestWorker {
             };
             // 4. 分块 + 索引（假嵌入管线）
             let chunks = rdg_core::extract::chunk_text(&text, 2000);
-            let n = self
+            let rows: Vec<(String, Vec<f32>, String)> = chunks
+                .iter()
+                .enumerate()
+                .map(|(i, chunk)| {
+                    (
+                        format!("{filename}#{i}"),
+                        rdg_core::search::fake_embedding(chunk, 64),
+                        chunk.clone(),
+                    )
+                })
+                .collect();
+            let n = match self
                 .ctx
                 .shared_store
-                .get_ref::<std::sync::Arc<rdg_core::search::engine::Engine>>()
-                .map(|guard| {
-                    let engine = guard;
-                    let rows: Vec<(String, Vec<f32>, String)> = chunks
-                        .iter()
-                        .enumerate()
-                        .map(|(i, chunk)| {
-                            (
-                                format!("{filename}#{i}"),
-                                rdg_core::search::fake_embedding(chunk, 64),
-                                chunk.clone(),
-                            )
-                        })
-                        .collect();
-                    futures::executor::block_on(
-                        rdg_core::search::lance::add_rows(&engine.table, rows),
-                    )
-                    .map(|_| chunks.len())
-                    .unwrap_or(0)
-                })
-                .unwrap_or(0);
+                .get::<std::sync::Arc<rdg_core::search::engine::Engine>>()
+            {
+                Some(engine) => {
+                    rdg_core::search::lance::add_rows(&engine.table, rows)
+                        .await
+                        .map(|_| chunks.len())
+                        .unwrap_or(0)
+                }
+                None => 0,
+            };
             tracing::info!(url = %args.url, key = %key, chunks = n, "ingested");
             Ok(())
         };
