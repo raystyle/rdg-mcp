@@ -14,7 +14,10 @@ pub fn extract_text(filename: &str, content_type: &str, bytes: &[u8]) -> Option<
         || ext == "md"
         || ext == "markdown"
         || content_type.is_empty();
-    let is_pdf = content_type.contains("application/pdf") || ext == "pdf";
+    // 魔数探测优先于扩展名：arxiv 直链无扩展名但字节是 PDF
+    // （%PDF 头）；anydoc 家族同理走 from_bytes 魔数。
+    let is_pdf =
+        content_type.contains("application/pdf") || ext == "pdf" || bytes.starts_with(b"%PDF");
     if is_pdf {
         return extract_pdf(bytes);
     }
