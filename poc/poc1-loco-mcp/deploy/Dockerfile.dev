@@ -4,7 +4,7 @@ FROM rust:1.94-bookworm
 
 # 系统依赖：sqlite 编译 + 常用工具；ca-certificates 走 Tailscale HTTPS
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    pkg-config libssl-dev ca-certificates curl \
+    pkg-config libssl-dev ca-certificates curl protobuf-compiler \
     && rm -rf /var/lib/apt/lists/*
 
 # cargo-watch：热加载核心（监听 src 变化自动重编译重启）
