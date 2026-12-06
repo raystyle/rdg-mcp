@@ -5,6 +5,7 @@
 //! `StreamableHttpService` nest 到 `/mcp`，与 Web/REST 路由同进程共存。
 
 use loco_rs::app::AppContext;
+use rdg_core::search::SearchIndex as _;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
 use rmcp::schemars;
@@ -20,6 +21,20 @@ impl McpServer {
     pub fn new(ctx: AppContext) -> Self {
         Self { ctx }
     }
+
+    /// 持锁执行闭包（索引挂 SharedStore 的 Mutex 里）。
+    fn with_index<T>(&self, f: impl FnOnce(&mut rdg_core::search::SqliteIndex) -> T) -> Option<T> {
+        let guard = self
+            .ctx
+            .shared_store
+            .get_ref::<std::sync::Mutex<rdg_core::search::SqliteIndex>>()?;
+        let mut idx = guard.lock().unwrap_or_else(|p| p.into_inner());
+        Some(f(&mut idx))
+    }
+
+    fn index_len(&self) -> usize {
+        self.with_index(|idx| idx.len()).unwrap_or(0)
+    }
 }
 
 /// echo 工具参数。
@@ -29,17 +44,42 @@ pub struct EchoArgs {
     pub text: String,
 }
 
+/// ingest_text 工具参数。
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct IngestArgs {
+    /// 文本块 id（留空自动生成）。
+    #[serde(default)]
+    pub id: String,
+    /// 要入库的文本。
+    pub text: String,
+}
+
+/// search_content 工具参数。
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SearchArgs {
+    /// 查询（中英文、关键词或自然语言）。
+    pub query: String,
+    /// auto（缺省：两路都查融合）/ keyword / vector / hybrid。
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// 最多返回条数（缺省 10）。
+    #[serde(default)]
+    pub top_k: Option<usize>,
+}
+
 #[tool_router]
 impl McpServer {
     /// 应用与桥接状态：读 AppContext 的 environment / db / 队列与缓存状态。
-    #[tool(description = "Get rdg-mcp PoC app status: environment, database connectivity, queue and cache state. Proves the Loco AppContext is bridged into the MCP tool layer.")]
+    #[tool(description = "Get rdg-mcp app status: environment, database connectivity, index size, queue state.")]
     async fn get_status(&self) -> Result<CallToolResult, rmcp::ErrorData> {
         let db_ok = self.ctx.db.ping().await.is_ok();
         let has_queue = self.ctx.queue_provider.is_some();
+        let index_len = self.index_len();
         let payload = serde_json::json!({
             "app": env!("CARGO_CRATE_NAME"),
             "version": env!("CARGO_PKG_VERSION"),
             "environment": self.ctx.environment.to_string(),
+            "index_chunks": index_len,
             "db_connected": db_ok,
             "queue_available": has_queue,
         });
@@ -57,6 +97,66 @@ impl McpServer {
         Ok(CallToolResult::success(vec![
             rmcp::model::ContentBlock::text(args.text),
         ]))
+    }
+
+    /// 文本入库：假嵌入 + FTS 双路索引（PoC-4 管线验证）。
+    #[tool(description = "Ingest a text chunk into the search index (keyword + vector). Returns the chunk id and index size.")]
+    async fn ingest_text(
+        &self,
+        Parameters(args): Parameters<IngestArgs>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let id = if args.id.trim().is_empty() {
+            format!("chunk-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0))
+        } else {
+            args.id
+        };
+        let embedding = rdg_core::search::fake_embedding(&args.text, 64);
+        let (stored_id, total) = match self.with_index(|idx| {
+            idx.add(&id, &args.text, Some(&embedding));
+            (id.clone(), idx.len())
+        }) {
+            Some(v) => v,
+            None => {
+                return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                    "index not initialized".to_string(),
+                )]))
+            }
+        };
+        Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+            serde_json::to_string_pretty(&serde_json::json!({
+                "ingested": stored_id,
+                "index_chunks": total,
+            }))
+            .unwrap_or_default(),
+        )]))
+    }
+
+    /// 混合检索：auto/keyword/vector/hybrid 四模式（PoC-4 检索内核验证）。
+    #[tool(description = "Search ingested text chunks. Modes: keyword (FTS exact), vector (semantic cosine), hybrid (RRF fused, default via auto). Returns hits with id/text/score.")]
+    async fn search_content(
+        &self,
+        Parameters(args): Parameters<SearchArgs>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let top_k = args.top_k.unwrap_or(10);
+        let mode = args.mode.as_deref().unwrap_or("auto");
+        let query = &args.query;
+        let embedding = rdg_core::search::fake_embedding(query, 64);
+        let hits = match self.with_index(|idx| match mode {
+            "keyword" => idx.search_keyword(query, top_k),
+            "vector" => idx.search_vector(&embedding, top_k),
+            _ => idx.search_hybrid(query, &embedding, top_k),
+        }) {
+            Some(h) => h,
+            None => Vec::new(),
+        };
+        let payload = serde_json::json!({
+            "mode": mode,
+            "count": hits.len(),
+            "hits": hits,
+        });
+        Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+            serde_json::to_string_pretty(&payload).unwrap_or_default(),
+        )]))
     }
 }
 

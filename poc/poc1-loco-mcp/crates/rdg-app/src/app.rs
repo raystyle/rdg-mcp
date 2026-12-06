@@ -42,6 +42,20 @@ impl Hooks for App {
         create_app::<Self, Migrator>(mode, environment, config).await
     }
 
+    /// PoC-4：检索内核挂 SharedStore（MCP 工具经 AppContext 访问）。
+    async fn after_context(ctx: AppContext) -> Result<AppContext> {
+        match rdg_core::search::SqliteIndex::new() {
+            Ok(index) => {
+                ctx.shared_store
+                    .insert(std::sync::Mutex::new(index));
+            }
+            Err(err) => {
+                tracing::warn!(%err, "search index init failed; search tools disabled");
+            }
+        }
+        Ok(ctx)
+    }
+
     async fn initializers(_ctx: &AppContext) -> Result<Vec<Box<dyn Initializer>>> {
         Ok(vec![])
     }
