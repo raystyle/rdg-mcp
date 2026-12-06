@@ -10,7 +10,25 @@
     --text: #e8eaed; --dim: #8b919b; --faint: #6a707a;
     --accent: #4a9eff; --gold: #e0c068; --green: #6ecf8e;
     --border: #2e3340; --hover: #303641;
+    /* Zotero 7 fill 比例色阶（fill-secondary..senary 白 alpha 递增） */
+    --fill-secondary: rgba(255,255,255,.0578);
+    --fill-tertiary: rgba(255,255,255,.0837);
+    --fill-quaternary: rgba(255,255,255,.093);
+    --fill-quinary: rgba(255,255,255,.1047);
+    --fill-senary: rgba(255,255,255,.1256);
   }
+  /* Zotero 7 细滚动条（scrollbar-width: thin + 灰阶 thumb） */
+  * { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.25) transparent; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(255,255,255,.2); border-radius: 4px;
+    border: 2px solid transparent; background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,.32);
+    border: 2px solid transparent; background-clip: padding-box; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+  @keyframes focus-ring { from { box-shadow: 0 0 0 1px var(--accent); } }
+  :focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { height: 100%; }
   body {
@@ -41,10 +59,14 @@
     padding: 2px; border: 1px solid var(--border);
   }
   .view-toggle button {
-    background: none; border: none; color: var(--dim); font-size: 15px;
-    padding: 4px 10px; border-radius: 4px; cursor: pointer;
+    appearance: none; background: transparent; border: none;
+    color: var(--dim); font-size: 15px;
+    height: 26px; padding: 0 10px; border-radius: 4px; cursor: pointer;
+    transition: background .12s;
   }
-  .view-toggle button.on { background: var(--panel2); color: var(--text); }
+  .view-toggle button:hover { background: var(--fill-quaternary); color: var(--text); }
+  .view-toggle button:active { background: var(--fill-senary); }
+  .view-toggle button.on { background: var(--fill-quinary); color: var(--text); }
 
   /* ===== 左栏：collection 树 ===== */
   #left {
@@ -76,7 +98,8 @@
     z-index: 2;
   }
   tbody td {
-    padding: 8px 12px; font-size: 13px; border-bottom: 1px solid #252a33;
+    padding: 0 12px; height: 30px; font-size: 13px; border-bottom: 1px solid #252a33;
+    display: table-cell; vertical-align: middle;
     max-width: 380px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     cursor: default;
   }
@@ -132,27 +155,48 @@
   .d-head .d-sub { font-size: 12px; color: var(--dim); line-height: 1.5; }
   .d-head .actions { display: flex; gap: 8px; margin-top: 10px; }
   .d-head .actions button {
-    background: var(--card); border: 1px solid var(--border); color: var(--text);
-    font-size: 12px; padding: 5px 12px; border-radius: 5px; cursor: pointer;
+    appearance: none; background: var(--fill-quinary); border: none;
+    color: var(--text); font-size: 12.5px; height: 28px; padding: 0 14px;
+    border-radius: 4px; cursor: pointer; display: inline-flex;
+    align-items: center; gap: 6px; transition: background .12s;
   }
-  .d-head .actions button:hover { border-color: var(--accent); }
-  .d-head .actions button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .d-head .actions button:hover { background: var(--fill-quaternary); }
+  .d-head .actions button:active { background: var(--fill-senary); }
+  .d-head .actions button.primary {
+    background: var(--accent); color: #fff;
+  }
+  .d-head .actions button.primary:hover { background: #6ab2ff; }
   .section { border-bottom: 1px solid var(--border); }
   .section > .sec-head {
     display: flex; align-items: center; gap: 6px;
-    padding: 10px 16px; font-size: 12px; font-weight: 600;
+    padding: 8px 12px; font-size: 11px; font-weight: 600;
     color: var(--dim); cursor: pointer; user-select: none;
-    text-transform: uppercase; letter-spacing: .5px;
+    text-transform: uppercase; letter-spacing: .6px;
+    border-radius: 3px; margin: 2px 8px 0;
   }
+  .section > .sec-head:hover { color: var(--text); background: var(--fill-secondary); }
   .section > .sec-head:hover { color: var(--text); }
   .section > .sec-head::after { content: "▾"; margin-left: auto; font-size: 10px; }
   .section.collapsed > .sec-head::after { content: "▸"; }
   .section.collapsed > .sec-body { display: none; }
-  .kv { display: grid; grid-template-columns: 88px 1fr; gap: 6px 10px; padding: 4px 16px 12px; font-size: 12px; }
-  .kv dt { color: var(--faint); }
+  .kv {
+    display: grid; grid-template-columns: 96px 1fr;
+    gap: 0; padding: 2px 10px 10px; font-size: 12.5px;
+  }
+  .kv dt, .kv dd {
+    padding: 5px 8px; line-height: 1.5; border-radius: 3px; min-height: 26px;
+    display: flex; align-items: center;
+  }
+  .kv dt { color: var(--dim); margin-top: 1px; }
+  .kv dt::after { content: ':'; color: var(--faint); margin-left: 1px; }
   .kv dd { color: var(--text); word-break: break-all; }
+  .kv dt:hover, .kv dd:hover { background: var(--fill-secondary); }
   .kv dd a { color: var(--accent); text-decoration: none; }
-  #d-abstract { font-size: 12px; line-height: 1.7; color: #c5c9d0; padding: 0 16px 12px; }
+  .kv dd a:hover { text-decoration: underline; }
+  #d-abstract {
+    font-size: 12.5px; line-height: 1.7; color: #c5c9d0;
+    padding: 6px 24px 12px; max-height: 200px; overflow-y: auto;
+  }
 
   /* ===== 阅读器（视图态——Zotero tab 形，非模态跳转） ===== */
   /* grid 面积切换：body.reading 时 list+detail 让位给 reader */
@@ -172,10 +216,15 @@
   #r-bar .r-title { font-size: 14px; font-weight: 600; flex: 1;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #r-bar button {
-    background: none; border: none; color: var(--dim); font-size: 17px;
-    cursor: pointer; padding: 4px 8px; border-radius: 4px;
+    appearance: none; background: transparent; border: none;
+    color: var(--dim); font-size: 15px;
+    height: 28px; min-width: 28px; padding: 0 8px;
+    border-radius: 4px; cursor: pointer; display: inline-flex;
+    align-items: center; justify-content: center; gap: 4px;
+    transition: background .12s;
   }
-  #r-bar button:hover { color: var(--text); background: var(--hover); }
+  #r-bar button:hover { color: var(--text); background: var(--fill-quaternary); }
+  #r-bar button:active { background: var(--fill-senary); }
   #r-body {
     flex: 1; overflow-y: auto; max-width: 780px; margin: 0 auto;
     width: 100%; padding: 40px 48px 80px;
@@ -190,10 +239,14 @@
     border-top: 1px solid var(--border);
   }
   #r-pager button {
-    background: var(--card); border: 1px solid var(--border); color: var(--text);
-    padding: 4px 14px; border-radius: 4px; cursor: pointer; font-size: 13px;
+    appearance: none; background: transparent; border: none;
+    color: var(--text); height: 26px; padding: 0 14px;
+    border-radius: 4px; cursor: pointer; font-size: 13px;
+    transition: background .12s;
   }
-  #r-pager button:disabled { opacity: .35; cursor: default; }
+  #r-pager button:hover:not(:disabled) { background: var(--fill-quaternary); }
+  #r-pager button:active:not(:disabled) { background: var(--fill-senary); }
+  #r-pager button:disabled { opacity: .3; cursor: default; }
   #r-pager .pg { font-size: 12px; color: var(--dim); min-width: 80px; text-align: center; }
 
   /* 搜索命中浮层 */
@@ -247,9 +300,9 @@
 
 <div id="reader">
   <div id="r-bar">
-    <button id="r-back" title="返回列表">← 返回</button>
+    <button id="r-back" title="返回列表（Esc）">←</button>
     <span class="r-title" id="r-title"></span>
-    <button id="r-copy" title="复制 MCP 引用">❝</button>
+    <button id="r-copy" title="复制 MCP 引用">❝ 引用</button>
   </div>
   <iframe id="r-iframe" style="display:none;flex:1;border:none;background:#2a2f39"></iframe>
   <div id="r-foliate" style="display:none;flex:1;overflow:hidden"></div>
