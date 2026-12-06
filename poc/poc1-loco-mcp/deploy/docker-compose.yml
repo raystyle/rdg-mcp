@@ -14,6 +14,10 @@ services:
       - RUST_LOG=info
     env_file:
       - env.prod
+    # 判例：容器内 lan-linux 解析继承宿主 /etc/hosts 的 127.0.1.1 →
+    # 自身回环，OTLP 导出连不上本机 OpenObserve——钉到 host-gateway
+    extra_hosts:
+      - "lan-linux:host-gateway"
     volumes:
       # 持久化：SQLite db 与运行态（非 dev 的源码挂载）
       - rdg-prod-data:/app/data
