@@ -39,3 +39,8 @@ services:
 volumes:
   rdg-cargo-target:
   rdg-data:
+  # 外部卷：生产 compose project（deploy_ 前缀）建的模型缓存——
+  # dev 共享免重下 465MB（e5）+ OCR 模型
+  rdg-prod-models:
+    external: true
+    name: deploy_rdg-prod-models
