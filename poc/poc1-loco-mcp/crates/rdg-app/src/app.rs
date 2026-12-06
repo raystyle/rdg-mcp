@@ -132,6 +132,7 @@ impl Hooks for App {
     fn register_tasks(tasks: &mut Tasks) {
         // tasks-inject (do not remove)
         tasks.register(tasks::lance_status::LanceStatus);
+        tasks.register(tasks::entries_title_backfill::EntriesTitleBackfill);
         tasks.register(tasks::user_create::UserCreate);
         tasks.register(tasks::user_delete::UserDelete);
     }

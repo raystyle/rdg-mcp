@@ -40,10 +40,20 @@ async fn shelf_json(State(ctx): State<AppContext>) -> Result<Response> {
         .iter()
         .map(|e| {
             serde_json::json!({
+                "id": e.id,
                 "filename": e.filename,
+                "s3_key": e.s3_key,
+                "title": e.title,
+                "creators": e.creators,
+                "pub_date": e.pub_date,
+                "publisher": e.publisher,
+                "url": e.url,
+                "doi": e.doi,
+                "abstract": e.abstract_,
                 "kind": e.kind,
                 "chunks": e.chunks,
                 "embedded": e.embedded,
+                "created_at": e.created_at,
             })
         })
         .collect();

@@ -13,6 +13,16 @@ pub struct Model {
     #[sea_orm(unique)]
     pub s3_key: String,
     pub filename: String,
+    /// 显示书名（缺省回落 filename 去扩展名）。
+    pub title: Option<String>,
+    /// Zotero 形 creators JSON 数组：[{"name":"Steve Klabnik"}]。
+    pub creators: Option<String>,
+    pub pub_date: Option<String>,
+    pub publisher: Option<String>,
+    pub url: Option<String>,
+    pub doi: Option<String>,
+    #[serde(rename = "abstract")]
+    pub abstract_: Option<String>,
     pub chunks: i32,
     pub kind: String,
     pub embedded: bool,

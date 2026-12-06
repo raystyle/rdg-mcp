@@ -25,6 +25,17 @@ pub async fn ingest_bytes(
     content_type: &str,
     bytes: &[u8],
 ) -> Result<(String, usize, bool), String> {
+    ingest_bytes_meta(ctx, filename, &DocMeta::default(), content_type, bytes).await
+}
+
+/// 带元数据入库（采集面有真书名/作者/年份时用——Zotero 形字段子集）。
+pub async fn ingest_bytes_meta(
+    ctx: &AppContext,
+    filename: &str,
+    meta: &DocMeta,
+    content_type: &str,
+    bytes: &[u8],
+) -> Result<(String, usize, bool), String> {
     let key = format!("ingest/{filename}");
     // PoC-11 去重：同 s3_key 已入库即跳过（批量重跑安全）
     if let Some(existing) =
@@ -37,7 +48,7 @@ pub async fn ingest_bytes(
         .await
         .map_err(|e| format!("s3 upload: {e}"))?;
     let Some(text) = rdg_core::extract::extract_text(filename, content_type, bytes) else {
-        upsert_entry(ctx, &key, filename, 0, "unsupported", false).await?;
+        upsert_entry_meta(ctx, &key, filename, meta, 0, "unsupported", false).await?;
         return Ok((key, 0, false));
     };
     let chunks = rdg_core::extract::chunk_text(&text, 2000);
@@ -64,7 +75,7 @@ pub async fn ingest_bytes(
     };
     let kind = kind_of(filename, content_type);
     let embedded = n > 0;
-    upsert_entry(ctx, &key, filename, n as i32, kind, embedded).await?;
+    upsert_entry_meta(ctx, &key, filename, meta, n as i32, kind, embedded).await?;
     Ok((key, n, false))
 }
 
@@ -84,10 +95,36 @@ fn kind_of(filename: &str, content_type: &str) -> &'static str {
 }
 
 /// 落/更 entries 行（s3_key 唯一；并发插入撞唯一约束如实报错）。
+/// title 可选（zlib/arxiv 等带书名的采集面传入；缺省回落 filename）。
 async fn upsert_entry(
     ctx: &AppContext,
     key: &str,
     filename: &str,
+    chunks: i32,
+    kind: &str,
+    embedded: bool,
+) -> Result<(), String> {
+    upsert_entry_meta(ctx, key, filename, &DocMeta::default(), chunks, kind, embedded).await
+}
+
+/// 文档元数据（Zotero 形字段子集——采集面自带时填，缺省 None）。
+#[derive(Default, Clone)]
+pub struct DocMeta {
+    pub title: Option<String>,
+    /// creators JSON 数组形：`[{"name":"Steve Klabnik"}]`
+    pub creators: Option<String>,
+    pub pub_date: Option<String>,
+    pub publisher: Option<String>,
+    pub url: Option<String>,
+    pub doi: Option<String>,
+    pub abstract_: Option<String>,
+}
+
+async fn upsert_entry_meta(
+    ctx: &AppContext,
+    key: &str,
+    filename: &str,
+    meta: &DocMeta,
     chunks: i32,
     kind: &str,
     embedded: bool,
@@ -103,6 +140,13 @@ async fn upsert_entry(
                 id: sea_orm::Set(m.id),
                 chunks: sea_orm::Set(chunks),
                 embedded: sea_orm::Set(embedded),
+                title: sea_orm::Set(meta.title.clone()),
+                creators: sea_orm::Set(meta.creators.clone()),
+                pub_date: sea_orm::Set(meta.pub_date.clone()),
+                publisher: sea_orm::Set(meta.publisher.clone()),
+                url: sea_orm::Set(meta.url.clone()),
+                doi: sea_orm::Set(meta.doi.clone()),
+                abstract_: sea_orm::Set(meta.abstract_.clone()),
                 updated_at: sea_orm::Set(now.into()),
                 ..Default::default()
             }
@@ -114,6 +158,13 @@ async fn upsert_entry(
             entries::ActiveModel {
                 s3_key: sea_orm::Set(key.to_string()),
                 filename: sea_orm::Set(filename.to_string()),
+                title: sea_orm::Set(meta.title.clone()),
+                creators: sea_orm::Set(meta.creators.clone()),
+                pub_date: sea_orm::Set(meta.pub_date.clone()),
+                publisher: sea_orm::Set(meta.publisher.clone()),
+                url: sea_orm::Set(meta.url.clone()),
+                doi: sea_orm::Set(meta.doi.clone()),
+                abstract_: sea_orm::Set(meta.abstract_.clone()),
                 chunks: sea_orm::Set(chunks),
                 kind: sea_orm::Set(kind.to_string()),
                 embedded: sea_orm::Set(embedded),

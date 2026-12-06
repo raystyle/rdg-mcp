@@ -101,13 +101,32 @@ async fn zlib_direct(
     let client = rdg_core::zlib::EapiClient::ready()
         .await
         .map_err(|e| e.to_string())?;
+    // 先查书目拿真元数据（Zotero 形字段子集落 entries）
+    let book = client
+        .search(id, 1, 1, &[])
+        .await
+        .ok()
+        .and_then(|r| r.books.into_iter().find(|b| b.id == id));
+    let meta = crate::controllers::upload::DocMeta {
+        title: book.as_ref().map(|b| b.title.clone()),
+        creators: book.as_ref().map(|b| {
+            serde_json::json!([{ "name": b.author }]).to_string()
+        }),
+        pub_date: book.as_ref().map(|b| b.year.to_string()),
+        ..Default::default()
+    };
     let (filename, content_type, bytes) = client
         .download(id, hash)
         .await
         .map_err(|e| e.to_string())?;
-    let (key, n, skipped) =
-        crate::controllers::upload::ingest_bytes(&worker.ctx, &filename, &content_type, &bytes)
-            .await?;
+    let (key, n, skipped) = crate::controllers::upload::ingest_bytes_meta(
+        &worker.ctx,
+        &filename,
+        &meta,
+        &content_type,
+        &bytes,
+    )
+    .await?;
     let _ = key;
     tracing::info!(job = job_id, filename = %filename, chunks = n, skipped, "zlib job ingested");
     Ok(rdg_core::collect::Collected {
