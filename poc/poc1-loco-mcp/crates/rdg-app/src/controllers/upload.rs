@@ -71,6 +71,7 @@ fn kind_of(filename: &str, content_type: &str) -> &'static str {
         "html" | "htm" => "html",
         "png" | "jpg" | "jpeg" | "bmp" | "gif" | "webp" | "tiff" | "tif" => "image",
         "txt" | "md" | "markdown" => "text",
+        "epub" | "mobi" | "azw3" | "azw" | "doc" | "docx" | "odt" | "rtf" => "ebook",
         _ if content_type.contains("text/html") => "html",
         _ if content_type.starts_with("image/") => "image",
         _ => "text",

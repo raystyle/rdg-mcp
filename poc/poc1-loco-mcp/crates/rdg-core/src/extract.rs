@@ -1,6 +1,8 @@
-//! 文本提取（PoC-5/6 + PoC-8 OCR）：纯文本直读 + HTML 去标签 +
-//! PDF 文本层（pdf-extract）+ 图片 OCR（ppocr-rs，无文本层兜底）。
-//! Office 家族后续；扫描 PDF 整页渲染待 hayro 兼容（bytemuck 判例）。
+//! 文本提取（PoC-5/6 + PoC-8 OCR + PoC-16 anydoc 家族）：
+//! 纯文本直读 + HTML 去标签 + PDF 文本层（pdf-inspector 双引擎）+
+//! 图片 OCR（ppocr-rs）+ Office/ebook 家族（anydoc——reader_rs
+//! 血统判例：epub/docx/odt/rtf→GFM markdown）。
+//! 扫描 PDF 整页渲染待 hayro 兼容（bytemuck 判例）。
 
 /// 按扩展名/content-type 提取纯文本。不支持的类型返回 None
 /// （调用方如实记 skipped，不硬失败）。
@@ -15,6 +17,27 @@ pub fn extract_text(filename: &str, content_type: &str, bytes: &[u8]) -> Option<
     let is_pdf = content_type.contains("application/pdf") || ext == "pdf";
     if is_pdf {
         return extract_pdf(bytes);
+    }
+    // anydoc 家族（PoC-16）：epub/mobi/azw3/doc/docx/odt/rtf/…
+    // 先按扩展名，再按 content-type 兜（zlib 下载的 epub 走这里）
+    if anydoc::Format::from_extension(&ext).is_some() {
+        return extract_anydoc(bytes, &ext);
+    }
+    let ebook_ct = matches!(
+        content_type,
+        "application/epub+zip"
+            | "application/x-mobipocket-ebook"
+            | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            | "application/vnd.oasis.opendocument.text"
+            | "application/rtf"
+    );
+    if ebook_ct {
+        if let Some(format) = anydoc::Format::from_bytes(bytes) {
+            return anydoc::to_markdown_bytes(bytes, format)
+                .ok()
+                .map(|text| squeeze_blank_lines(&text))
+                .filter(|t| !t.is_empty());
+        }
     }
     // 图片面：OCR 直读（PoC-8；引擎不可用/识别空 → None 如实 skip）
     let is_image = matches!(
@@ -86,6 +109,19 @@ fn squeeze_blank_lines(text: &str) -> String {
         }
     }
     out.trim().to_string()
+}
+
+/// anydoc 家族提取（PoC-16）：epub/docx/odt/rtf/… → GFM markdown。
+/// reader_rs 同款引擎（P0009 血统）；失败如实 None。
+fn extract_anydoc(bytes: &[u8], ext: &str) -> Option<String> {
+    let format = anydoc::Format::from_extension(ext)?;
+    let markdown = anydoc::to_markdown_bytes(bytes, format).ok()?;
+    let squeezed = squeeze_blank_lines(&markdown);
+    if squeezed.is_empty() {
+        None
+    } else {
+        Some(squeezed)
+    }
 }
 
 /// pdf-extract 兜底（内存路径）。
