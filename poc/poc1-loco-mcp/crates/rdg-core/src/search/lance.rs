@@ -147,6 +147,22 @@ pub async fn add_rows(
     ensure_fts_index(table).await
 }
 
+/// 按 id 前缀删除文档（chunk id 形如 `filename#N`——前缀 = 文件名；
+/// LIKE 转义同 search_keyword 判例）。删后重建 FTS（倒排静态判例）。
+/// 返回删除行数。
+pub async fn delete_by_id_prefix(table: &LanceTable, prefix: &str) -> Result<usize, String> {
+    let raw = prefix.trim().replace('\'', "''");
+    let pattern = format!("{}%", raw.replace('%', r"\%").replace('_', r"\_"));
+    let before = count(table).await?;
+    table
+        .delete(&format!("id LIKE '{pattern}' ESCAPE '\\'"))
+        .await
+        .map_err(|e| format!("lance delete: {e}"))?;
+    let after = count(table).await?;
+    ensure_fts_index(table).await?;
+    Ok(before.saturating_sub(after))
+}
+
 /// 建 FTS 索引（幂等，名字 text_idx）。
 pub async fn ensure_fts_index(table: &LanceTable) -> Result<(), String> {
     ensure_fts_index_named(table).await

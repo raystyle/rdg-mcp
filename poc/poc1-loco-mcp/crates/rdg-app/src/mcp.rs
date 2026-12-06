@@ -110,6 +110,13 @@ pub struct DownloadIngestArgs {
     pub url: String,
 }
 
+/// delete_document 工具参数。
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct DeleteDocArgs {
+    /// 入库文件名（chunk id 前缀，如 python docker handbook.pdf）。
+    pub filename: String,
+}
+
 #[tool_router]
 impl McpServer {
     /// 应用与桥接状态。
@@ -304,6 +311,47 @@ impl McpServer {
         });
         Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
             serde_json::to_string_pretty(&payload).unwrap_or_default(),
+        )]))
+    }
+
+    /// 删文档（PoC-11 治理面）：按文件名删索引 chunk + entries 行。
+    #[tool(description = "Delete an ingested document from the index by filename (chunk id prefix) and its entries row. Returns deleted chunk count. Does not touch the S3 archive.")]
+    async fn delete_document(
+        &self,
+        Parameters(args): Parameters<DeleteDocArgs>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let mut _span = ToolSpan::start("delete_document");
+        let key = format!("ingest/{}", args.filename);
+        let deleted = match self.engine() {
+            Some(engine) => match lance_engine::delete_by_id_prefix(&engine.table, &args.filename).await {
+                Ok(n) => n,
+                Err(err) => {
+                    _span.mark_error(&err.to_string());
+                    return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                        format!("delete failed: {err}"),
+                    )]));
+                }
+            },
+            None => {
+                _span.mark_error("search engine not initialized");
+                return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                    "search engine not initialized".to_string(),
+                )]));
+            }
+        };
+        // entries 行同删（缺席不报错——孤儿清理场景）
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+        let _ = crate::models::entries::Entity::delete_many()
+            .filter(crate::models::entries::Column::S3Key.eq(&key))
+            .exec(&self.ctx.db)
+            .await;
+        Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+            serde_json::to_string_pretty(&serde_json::json!({
+                "deleted_chunks": deleted,
+                "s3_key": key,
+                "note": "index + entries removed; S3 archive kept",
+            }))
+            .unwrap_or_default(),
         )]))
     }
 }
