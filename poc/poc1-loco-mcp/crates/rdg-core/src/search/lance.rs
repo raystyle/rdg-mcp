@@ -219,10 +219,12 @@ pub async fn search_keyword(
     match fts {
         Ok(hits) if !hits.is_empty() => Ok(hits),
         _ => {
-            let pattern = format!("%{}%", query.trim());
+            // LIKE 通配转义 + 单引号转义（防 SQL 引号炸裂与注入面）
+            let raw = query.trim().replace('\'', "''");
+            let pattern = format!("%{}%", raw.replace('%', r"\%").replace('_', r"\_"));
             let stream = table
                 .query()
-                .only_if(format!("text LIKE '{pattern}'"))
+                .only_if(format!("text LIKE '{pattern}' ESCAPE '\'"))
                 .limit(top_k)
                 .execute()
                 .await
