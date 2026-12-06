@@ -31,7 +31,7 @@ pub async fn ingest_bytes(
         .map(|(i, chunk)| {
             (
                 format!("{filename}#{i}"),
-                rdg_core::search::fake_embedding(chunk, 64),
+                rdg_core::search::embedder::Embedder::from_env().embed_passage(chunk),
                 chunk.clone(),
             )
         })

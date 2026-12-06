@@ -5,6 +5,7 @@
 //! 嵌入面：fake_embedding（哈希确定性向量，管线验证用）；
 //! 真嵌入（Qwen3/gte-small）后续接 Embedder trait。
 
+pub mod embedder;
 pub mod engine;
 pub mod lance;
 pub mod sqlite;

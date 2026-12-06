@@ -16,7 +16,11 @@ use lancedb::query::{ExecutableQuery, QueryBase};
 use lancedb::table::Table as LanceTable;
 use std::sync::Arc;
 
-const DIM: i32 = 64;
+/// 向量维度 = 当前嵌入档（PoC-10：fake=64 / e5=384——env 定档，
+/// schema 级决定，换档即换索引）。
+static DIM: std::sync::LazyLock<i32> = std::sync::LazyLock::new(|| {
+    crate::search::embedder::Embedder::from_env().dim() as i32
+});
 const TABLE: &str = "chunks";
 
 /// arrow RecordBatchReader 适配器（IntoArrow 要求实现 arrow 的 trait）。
@@ -76,7 +80,7 @@ fn schema() -> Arc<Schema> {
         Field::new("id", DataType::Utf8, false),
         Field::new(
             "vector",
-            DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Float32, true)), DIM),
+            DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Float32, true)), *DIM),
             true,
         ),
         Field::new("text", DataType::Utf8, false),
@@ -89,7 +93,7 @@ fn to_batch(rows: &[(String, Vec<f32>, String)]) -> RecordBatch {
     let vectors = FixedSizeListArray::from_iter_primitive::<Float32Type, _, _>(
         rows.iter()
             .map(|r| Some(r.1.iter().map(|v| Some(*v)).collect::<Vec<Option<f32>>>())),
-        DIM,
+        *DIM,
     );
     RecordBatch::try_new(
         schema(),

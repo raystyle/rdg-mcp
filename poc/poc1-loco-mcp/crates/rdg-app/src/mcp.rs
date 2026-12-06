@@ -113,11 +113,12 @@ pub struct DownloadIngestArgs {
 #[tool_router]
 impl McpServer {
     /// 应用与桥接状态。
-    #[tool(description = "Get rdg-mcp app status: environment, database connectivity, index size, search engine state.")]
+    #[tool(description = "Get rdg-mcp app status: environment, database connectivity, index size, search engine and embedder state.")]
     async fn get_status(&self) -> Result<CallToolResult, rmcp::ErrorData> {
         let db_ok = self.ctx.db.ping().await.is_ok();
         let has_queue = self.ctx.queue_provider.is_some();
         let engine = self.engine_ready();
+        let embedder = rdg_core::search::embedder::Embedder::from_env();
         let index_chunks = match self.engine() {
             Some(engine) => lance_engine::count(&engine.table).await.unwrap_or(0),
             None => 0,
@@ -129,6 +130,8 @@ impl McpServer {
             "db_connected": db_ok,
             "queue_available": has_queue,
             "search_engine": if engine { "lancedb" } else { "unavailable" },
+            "embedder": format!("{embedder:?}").to_lowercase(),
+            "embedder_dim": embedder.dim(),
             "index_chunks": index_chunks,
         });
         Ok(CallToolResult::success(vec![
@@ -161,7 +164,8 @@ impl McpServer {
         } else {
             args.id
         };
-        let embedding = rdg_core::search::fake_embedding(&args.text, 64);
+        let embedder = rdg_core::search::embedder::Embedder::from_env();
+        let embedding = embedder.embed_passage(&args.text);
         let result = match self.engine() {
             Some(e) => {
                 let table = e.table.clone();
@@ -212,7 +216,7 @@ impl McpServer {
         let top_k = args.top_k.unwrap_or(10);
         let mode = args.mode.as_deref().unwrap_or("auto");
         let query = &args.query;
-        let embedding = rdg_core::search::fake_embedding(query, 64);
+        let embedding = rdg_core::search::embedder::Embedder::from_env().embed_query(query);
         let search_mode = match mode {
             "keyword" => Some(rdg_core::search::SearchMode::Keyword),
             "vector" => Some(rdg_core::search::SearchMode::Vector),

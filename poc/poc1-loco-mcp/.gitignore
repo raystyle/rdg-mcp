@@ -22,3 +22,6 @@ deploy/env.dev
 
 # 生产 env 注入件（同 env.dev 纪律）
 deploy/env.prod
+
+# 模型缓存（fastembed e5 ~465MB；CWD 相对路径判例——本地跑测试会落在 crate 目录）
+.fastembed_cache/

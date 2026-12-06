@@ -21,7 +21,11 @@ services:
     volumes:
       # 持久化：SQLite db 与运行态（非 dev 的源码挂载）
       - rdg-prod-data:/app/data
+      # PoC-10：e5 嵌入模型 + OCR 模型缓存（首用下载 ~470MB+6MB，
+      # 重建容器不重下；FASTEMBED_CACHE_DIR 钉缓存 CWD 判例）
+      - rdg-prod-models:/app/models
     restart: unless-stopped
 
 volumes:
   rdg-prod-data:
+  rdg-prod-models:
