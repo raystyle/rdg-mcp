@@ -1,14 +1,47 @@
-//! PoC-18 Web 书架（微信读书形）：shelf.html 单页 + 三个 API
-//! （/api/shelf 清单 / /api/search 检索 / /api/read/{filename} 读文）。
+//! PoC-18/20 Web 书架（微信读书 × Zotero 形）：shelf.html 单页 +
+//! API 面（shelf/search/read/raw）+ foliate-js 阅读器渲染内核
+//! （readest 同款——EPUB/MOBI/FB2/CBZ 真排版；PDF iframe 原生）。
 //! MCP Resources 面的浏览器镜像——同一 entries/S3 数据源。
 
 use axum::response::Html;
 use loco_rs::prelude::*;
 use serde::Deserialize;
 
+static FOLIATE_ASSETS: include_dir::Dir<'_> =
+    include_dir!("$CARGO_MANIFEST_DIR/assets/foliate-js");
+
 /// 书架页（编译期内嵌单文件——无静态目录依赖）。
 async fn shelf_page() -> Result<Html<&'static str>> {
     Ok(Html(include_str!("../../assets/shelf.html")))
+}
+
+/// foliate-js 静态资产（include_dir 内嵌——E:/epub 阅读器渲染内核
+/// view.js/epub.js/paginator.js 等，路径 /foliate/…)。
+async fn foliate_asset(
+    axum::extract::Path(path): axum::extract::Path<String>,
+) -> Result<Response> {
+    let Some(file) = FOLIATE_ASSETS.get_file(&path) else {
+        return Err(Error::NotFound);
+    };
+    let ct = match path.rsplit('.').next().unwrap_or("") {
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "html" => "text/html; charset=utf-8",
+        "json" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    };
+    bytes_response(file.contents(), ct)
+}
+
+fn bytes_response(bytes: &'static [u8], ct: &str) -> Result<Response> {
+    axum::http::Response::builder()
+        .status(axum::http::StatusCode::OK)
+        .header("content-type", ct)
+        .body(axum::body::Body::from(bytes))
+        .map_err(|e| Error::BadRequest(e.to_string()))
 }
 
 #[derive(Deserialize)]
@@ -101,6 +134,54 @@ async fn search_json(
 }
 
 /// 读单文（S3 留档直读——文本类全文，二进制如实报）。
+/// 原始文件直出（浏览器原生/嵌入式阅读器渲染——pdf.js iframe /
+/// epub.js fetch 拿字节流）。Content-Type 按扩展名；inline 显示。
+async fn read_raw(
+    State(ctx): State<AppContext>,
+    Path(filename): Path<String>,
+) -> Result<Response> {
+    let key = format!("ingest/{filename}");
+    let filename_dec = percent_encoding_shim(&filename);
+    let bytes = ctx
+        .storage
+        .download(std::path::Path::new(&key))
+        .await
+        .map_err(|e| Error::BadRequest(format!("read {key}: {e}")))?;
+    let ext = filename_dec
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let ct = match ext.as_str() {
+        "pdf" => "application/pdf",
+        "epub" => "application/epub+zip",
+        "html" | "htm" => "text/html; charset=utf-8",
+        "txt" | "md" | "markdown" => "text/plain; charset=utf-8",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        _ => "application/octet-stream",
+    };
+    let headers = [
+        ("content-type", ct),
+        ("content-disposition", "inline"),
+    ];
+    format_response_with(bytes, &headers)
+}
+
+/// 原始字节响应（loco format 面无 binary——axum Response 直构）。
+fn format_response_with(
+    bytes: Vec<u8>,
+    headers: &[(&str, &str)],
+) -> Result<Response> {
+    let mut resp = axum::http::Response::builder()
+        .status(axum::http::StatusCode::OK);
+    for (k, v) in headers {
+        resp = resp.header(*k, *v);
+    }
+    resp.body(axum::body::Body::from(bytes))
+        .map_err(|e| Error::BadRequest(e.to_string()))
+}
+
 /// 读单文：文本类直读留档；二进制（pdf/epub/office）走提取面
 /// （与 ingest 同引擎——读到的是提取文本而非原字节）。
 /// 进程内缓存（OnceLock RwLock LRU 形——上限 32 篇，命中免 S3 往返
@@ -175,7 +256,9 @@ fn percent_encoding_shim(s: &str) -> String {
 pub fn routes() -> Routes {
     Routes::new()
         .add("/", get(shelf_page))
+        .add("/foliate/{*path}", get(foliate_asset))
         .add("/api/shelf", get(shelf_json))
         .add("/api/search", post(search_json))
         .add("/api/read/{*filename}", get(read_doc))
+        .add("/api/raw/{*filename}", get(read_raw))
 }
