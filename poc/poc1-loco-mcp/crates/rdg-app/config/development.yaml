@@ -71,7 +71,7 @@ mailer:
 # Database Configuration
 database:
   # Database connection URI
-  uri: <%= get_env(name="DATABASE_URL", default="sqlite://poc-loco-mcp_development.sqlite?mode=rwc") %>
+  uri: <%= get_env(name="DATABASE_URL", default="sqlite://data/rdg.sqlite?mode=rwc") %>
   # When enabled, the sql query will be logged.
   enable_logging: <%= get_env(name="DB_LOGGING", default="false") %>
   # Set the timeout duration when acquiring a connection.
