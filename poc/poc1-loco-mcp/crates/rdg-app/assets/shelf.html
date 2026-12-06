@@ -380,6 +380,7 @@ document.querySelectorAll('thead th').forEach(th => th.onclick = () => {
   render();
 });
 let rText = '', rPages = [], rPage = 0;
+const CHARS_PER_PAGE = 3000;
 
 const $ = id => document.getElementById(id);
 const esc = s => { const d = document.createElement('i'); d.textContent = s ?? ''; return d.innerHTML; };
