@@ -37,10 +37,23 @@ pub async fn ingest_bytes_meta(
     bytes: &[u8],
 ) -> Result<(String, usize, bool), String> {
     let key = format!("ingest/{filename}");
-    // PoC-11 去重：同 s3_key 已入库即跳过（批量重跑安全）
+    // PoC-11 去重：同 s3_key 已入库即跳过（批量重跑安全）；跳过时
+    // 若携带元数据则补空缺（arxiv 重采集归一化路径——不重复索引）
     if let Some(existing) =
         crate::models::entries::Model::find_by_key(&ctx.db, &key).await.map_err(|e| e.to_string())?
     {
+        if meta.title.is_some() || meta.creators.is_some() {
+            upsert_entry_meta(
+                ctx,
+                &key,
+                filename,
+                meta,
+                existing.chunks.max(0) as i32,
+                &existing.kind,
+                existing.embedded,
+            )
+            .await?;
+        }
         return Ok((key, existing.chunks.max(0) as usize, true));
     }
     ctx.storage
