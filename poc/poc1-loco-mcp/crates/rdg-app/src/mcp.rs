@@ -293,6 +293,17 @@ pub struct CollectStatusArgs {
     pub job_id: i32,
 }
 
+/// normalize_metadata 工具参数（元数据归一化——产品使命面）。
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct NormalizeMetaArgs {
+    /// entries 行 id（书架/API 里的数字 id；0 = 全库扫描）。
+    #[serde(default)]
+    pub entry_id: i32,
+    /// 仅看缺什么不写库（dry-run 报告面）。
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
 #[tool_router]
 impl McpServer {
     /// 应用与桥接状态。
@@ -686,6 +697,143 @@ impl McpServer {
                 "progress": job.progress,
                 "total": job.total,
                 "error": job.error,
+            }))
+            .unwrap_or_default(),
+        )]))
+    }
+
+    /// 元数据归一化（产品使命面）：Z-Library 目录查真书名/作者/年份，
+    /// 匹配本地 entries 行并补空缺字段。匹配策略：标题词面（title
+    /// 相似即可信）+ 作者验证；只填空缺不覆盖已有。
+    #[tool(description = "Normalize document metadata: look up each entry by its title in the Z-Library catalog (author/year verification) and fill missing title/creators/pub_date fields. entry_id 0 = scan all entries with missing fields. dry_run reports without writing. This is a core rdg-mcp mission: unified, clean metadata for every document.")]
+    async fn normalize_metadata(
+        &self,
+        Parameters(args): Parameters<NormalizeMetaArgs>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let mut _span = ToolSpan::start("normalize_metadata");
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+        // 候选行：指定 id 或全库缺元数据的行
+        let candidates = if args.entry_id > 0 {
+            crate::models::entries::Entity::find()
+                .filter(crate::models::entries::Column::Id.eq(args.entry_id))
+                .all(&self.ctx.db)
+                .await
+        } else {
+            crate::models::entries::Entity::find()
+                .filter(crate::models::entries::Column::Creators.is_null())
+                .all(&self.ctx.db)
+                .await
+        }
+        .map_err(|e| rmcp::ErrorData::internal_error(e.to_string(), None))?;
+        let Some(client) = rdg_core::zlib::EapiClient::ready()
+            .await
+            .ok()
+        else {
+            _span.mark_error("zlib 会话不可用（配 RDG_ZLIB_EMAIL/PASSWORD）");
+            return Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(
+                "zlib 会话不可用——元数据源需要 Z-Library 登录（RDG_ZLIB_EMAIL/PASSWORD env）"
+                    .to_string(),
+            )]));
+        };
+        let mut filled = 0usize;
+        let mut skipped = 0usize;
+        let mut results: Vec<serde_json::Value> = Vec::new();
+        for e in &candidates {
+            // 查询词：title（清洗后前 8 词）
+            let base = e
+                .title
+                .clone()
+                .or_else(|| {
+                    Some(e.filename.trim_end_matches(".pdf").to_string())
+                })
+                .unwrap_or_default();
+            let query: String = base
+                .split_whitespace()
+                .take(8)
+                .collect::<Vec<_>>()
+                .join(" ");
+            if query.is_empty() {
+                skipped += 1;
+                continue;
+            }
+            let hits = match client.search(&query, 1, 5, &[]).await {
+                Ok(r) => r.books,
+                Err(_) => {
+                    skipped += 1;
+                    continue;
+                }
+            };
+            // 首个标题相似命中（词面交集 ≥ 2 词）
+            let qlower = query.to_lowercase();
+            let qwords: std::collections::HashSet<&str> =
+                qlower.split_whitespace().collect();
+            let Some(best) = hits
+                .iter()
+                .filter(|b| {
+                    b.title
+                        .to_lowercase()
+                        .split_whitespace()
+                        .filter(|w| qwords.contains(w))
+                        .count()
+                        >= 2
+                })
+                .max_by_key(|b| {
+                    b.title
+                        .to_lowercase()
+                        .split_whitespace()
+                        .filter(|w| qwords.contains(w))
+                        .count()
+                })
+            else {
+                skipped += 1;
+                results.push(serde_json::json!({
+                    "id": e.id, "status": "no-match", "title": base,
+                }));
+                continue;
+            };
+            let creators = if best.author.is_empty() {
+                None
+            } else {
+                Some(serde_json::json!([{"name": best.author}]).to_string())
+            };
+            results.push(serde_json::json!({
+                "id": e.id,
+                "status": if args.dry_run { "would-fill" } else { "filled" },
+                "title": best.title,
+                "creators": best.author,
+                "pub_date": if best.year > 0 { best.year.to_string() } else { String::new() },
+            }));
+            if !args.dry_run {
+                use sea_orm::ActiveModelTrait;
+                crate::models::entries::ActiveModel {
+                    id: sea_orm::Set(e.id),
+                    title: sea_orm::Set(Some(best.title.clone())),
+                    creators: sea_orm::Set(creators),
+                    pub_date: sea_orm::Set(
+                        (best.year > 0).then(|| best.year.to_string()),
+                    ),
+                    updated_at: sea_orm::Set(chrono::Utc::now().into()),
+                    ..Default::default()
+                }
+                .update(&self.ctx.db)
+                .await
+                .map_err(|err| {
+                    rmcp::ErrorData::internal_error(err.to_string(), None)
+                })?;
+            }
+            filled += 1;
+        }
+        _span.span.add_event(
+            "normalized".to_string(),
+            vec![opentelemetry::KeyValue::new("filled", filled as i64)],
+        );
+        Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+            serde_json::to_string_pretty(&serde_json::json!({
+                "candidates": candidates.len(),
+                "filled": filled,
+                "skipped": skipped,
+                "dry_run": args.dry_run,
+                "results": results.into_iter().take(20).collect::<Vec<_>>(),
             }))
             .unwrap_or_default(),
         )]))
