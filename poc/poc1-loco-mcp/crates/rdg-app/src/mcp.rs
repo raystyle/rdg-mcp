@@ -32,16 +32,15 @@ impl McpServer {
         let guard = self
             .ctx
             .shared_store
-            .get_ref::<std::sync::Mutex<rdg_core::search::engine::Engine>>()?;
-        let engine = guard.lock().unwrap_or_else(|p| p.into_inner());
-        Some(f(&engine))
+            .get_ref::<std::sync::Arc<rdg_core::search::engine::Engine>>()?;
+        Some(f(&guard))
     }
 
     /// 引擎是否就位（未就位 = 启动时连接失败）。
     fn engine_ready(&self) -> bool {
         self.ctx
             .shared_store
-            .contains::<std::sync::Mutex<rdg_core::search::engine::Engine>>()
+            .contains::<std::sync::Arc<rdg_core::search::engine::Engine>>()
     }
 }
 

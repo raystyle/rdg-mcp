@@ -50,7 +50,7 @@ impl Hooks for App {
         match rdg_core::search::engine::open(&uri).await {
             Ok(engine) => {
                 tracing::info!(%uri, "lancedb engine ready");
-                ctx.shared_store.insert(std::sync::Mutex::new(engine));
+                ctx.shared_store.insert(engine);
             }
             Err(err) => {
                 tracing::warn!(%err, %uri, "lancedb engine init failed; search tools disabled");

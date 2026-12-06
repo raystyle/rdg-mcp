@@ -69,9 +69,9 @@ impl BackgroundWorker<IngestWorkerArgs> for IngestWorker {
             let n = self
                 .ctx
                 .shared_store
-                .get_ref::<std::sync::Mutex<rdg_core::search::engine::Engine>>()
+                .get_ref::<std::sync::Arc<rdg_core::search::engine::Engine>>()
                 .map(|guard| {
-                    let engine = guard.lock().unwrap_or_else(|p| p.into_inner());
+                    let engine = guard;
                     let rows: Vec<(String, Vec<f32>, String)> = chunks
                         .iter()
                         .enumerate()
