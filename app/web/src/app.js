@@ -302,8 +302,13 @@ async function commitCellEdit(save) {
   }
 }
 
-/* 批量操作条：多选集激活时浮出 */
+/* 批量操作条：多选集激活时浮出（行 .multi 类同步——ctrl 点击
+   不走 render，类须在此同步） */
 function syncBatchBar() {
+  for (const tr of document.querySelectorAll('#tbody tr')) {
+    const id = parseInt(tr.dataset.eid);
+    tr.classList.toggle('multi', multiSel.has(id));
+  }
   let bar = $('batch-bar');
   if (!multiSel.size) {
     if (bar) bar.remove();
