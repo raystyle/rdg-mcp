@@ -327,6 +327,33 @@
   #r-foliate .r-toc a:hover, #r-foliate .r-toc span:hover { color: var(--text); background: var(--fill-secondary); }
   #r-foliate .r-toc .r-empty { padding: 24px 14px; color: var(--faint); font-style: italic; }
   #r-foliate .r-main { flex: 1; min-width: 0; display: flex; }
+  /* 划词标注弹层（阅读器顶栏下浮条——Zotero 形三色 + 删） */
+  .anno-bar {
+    position: absolute; z-index: 30; top: 56px; left: 50%;
+    transform: translateX(-50%);
+    display: flex; align-items: center; gap: 10px;
+    background: var(--panel2); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 14px;
+    box-shadow: 0 8px 30px rgba(0,0,0,.5); max-width: min(640px, 90%);
+  }
+  .anno-bar .anno-quote {
+    font-size: 12px; color: var(--dim); overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; max-width: 300px;
+  }
+  .anno-bar .anno-dot {
+    appearance: none; border: none; width: 20px; height: 20px;
+    border-radius: 50%; cursor: pointer; flex: none;
+    box-shadow: inset 0 0 0 2px rgba(0,0,0,.25);
+    transition: transform .12s;
+  }
+  .anno-bar .anno-dot:hover { transform: scale(1.18); }
+  .anno-bar .anno-del, .anno-bar .anno-x {
+    appearance: none; background: transparent; border: none;
+    color: var(--dim); font-size: 14px; cursor: pointer; height: 24px;
+    min-width: 24px; border-radius: 4px;
+  }
+  .anno-bar .anno-del:hover { color: #ff7b72; background: var(--fill-quaternary); }
+  .anno-bar .anno-x:hover { color: var(--text); background: var(--fill-quaternary); }
   #reader[data-mode="text"] #r-body { display: block; }
   #reader[data-mode="text"] #r-pager { display: flex; }
   #reader[data-mode="pdf"] #r-iframe { display: block; }

@@ -471,6 +471,77 @@ async function openReader(b) {
         $('r-bar').insertAdjacentHTML('beforeend',
           '<button id="r-toc-btn" title="目录">☰</button>');
       $('r-toc-btn').onclick = () => tocHost.classList.toggle('open');
+      // ===== 划词标注（PoC-25：Zotero 形高亮——唯一必追平的人类交互面） =====
+      const { Overlayer } = await import(/* @vite-ignore */ '/foliate/overlayer.js');
+      const ANN_COLORS = { yellow: '#ffd54f', green: '#81c784', red: '#e57373' };
+      // 高亮绘制回调（addAnnotation → draw-annotation 事件 → draw）
+      foliateView.addEventListener('draw-annotation', ({ detail: { draw, annotation } }) => {
+        draw(Overlayer.highlight, { color: ANN_COLORS[annotation.color] || ANN_COLORS.yellow });
+      });
+      // 既有标注重绘（open 时拉全量）
+      const annRes = await fetch(`/api/entries/${b.id}/annotations`);
+      if (annRes.ok) {
+        const { annotations: saved } = await annRes.json();
+        for (const a of saved)
+          foliateView.addAnnotation({ value: a.cfi, color: a.color });
+      }
+      // 标注弹层（顶栏下浮条——v1 不做选区贴位）
+      let annBar = null;
+      const hideAnnBar = () => { if (annBar) { annBar.remove(); annBar = null; } };
+      const showAnnBar = (mode, cfi, text) => {
+        hideAnnBar();
+        annBar = document.createElement('div');
+        annBar.className = 'anno-bar';
+        annBar.innerHTML = `
+          <span class="anno-quote">${esc((text || '').slice(0, 80))}</span>
+          ${['yellow', 'green', 'red'].map(c =>
+            `<button class="anno-dot" data-c="${c}" style="background:${ANN_COLORS[c]}" title="${c}"></button>`).join('')}
+          ${mode === 'edit' ? '<button class="anno-del" title="删除标注">✕</button>' : ''}
+          <button class="anno-x">收起</button>`;
+        $('reader').appendChild(annBar);
+        for (const dot of annBar.querySelectorAll('.anno-dot'))
+          dot.onclick = async () => {
+            const color = dot.dataset.c;
+            await fetch(`/api/entries/${b.id}/annotations`, {
+              method: 'POST', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ cfi, text, color }),
+            });
+            foliateView.deleteAnnotation({ value: cfi });
+            foliateView.addAnnotation({ value: cfi, color });
+            hideAnnBar();
+          };
+        const del = annBar.querySelector('.anno-del');
+        if (del)
+          del.onclick = async () => {
+            await fetch(`/api/entries/${b.id}/annotations?cfi=${encodeURIComponent(cfi)}`,
+              { method: 'DELETE' });
+            foliateView.deleteAnnotation({ value: cfi });
+            hideAnnBar();
+          };
+        annBar.querySelector('.anno-x').onclick = hideAnnBar;
+      };
+      // 划词捕获：内容 doc pointerup → CFI → 新建弹层
+      foliateView.addEventListener('load', ({ detail: { doc, index } }) => {
+        doc.addEventListener('pointerup', () => {
+          setTimeout(() => {
+            const sel = doc.getSelection();
+            if (!sel || sel.isCollapsed) return;
+            const text = sel.toString();
+            if (!text.trim()) return;
+            try {
+              const cfi = foliateView.getCFI(index, sel.getRangeAt(0));
+              showAnnBar('new', cfi, text);
+            } catch { /* 选区跨界等异常静默 */ }
+          }, 10);
+        });
+      });
+      // 点既有高亮 → 编辑弹层（改色/删）
+      foliateView.addEventListener('show-annotation', ({ detail: { value: cfi } }) => {
+        showAnnBar('edit', cfi, '');
+      });
+      document.addEventListener('click', e => {
+        if (annBar && !annBar.contains(e.target)) hideAnnBar();
+      });
       // 位置记忆：relocate 防抖存 CFI
       let locTimer = null;
       foliateView.addEventListener('relocate', e => {
