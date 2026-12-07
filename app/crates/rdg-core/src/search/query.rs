@@ -311,8 +311,10 @@ pub fn sql_filter(pq: &ParsedQuery) -> Option<String> {
             .exts
             .iter()
             .map(|e| {
+                // chunk id 形如 `filename#N`——ext 在中段（#. 边界），
+                // 后缀 LIKE 必须带 # 尾判据
                 let pat = format!(
-                    "%.{}",
+                    "%.{}#%",
                     e.replace('\'', "''").replace('%', r"\%").replace('_', r"\_")
                 );
                 format!("id LIKE {} ESCAPE '\\'", sql_quote(&pat))
@@ -457,7 +459,7 @@ mod tests {
         let pq = parse_query("file:rust ext:pdf");
         let sql = sql_filter(&pq).unwrap();
         assert!(sql.contains("id LIKE 'rust%'"), "file prefix: {sql}");
-        assert!(sql.contains("id LIKE '%.pdf'"), "ext suffix: {sql}");
+        assert!(sql.contains("id LIKE '%.pdf#%'"), "ext suffix 带 # 边界: {sql}");
         assert!(sql.contains(" AND "), "两 field 组合: {sql}");
     }
 
