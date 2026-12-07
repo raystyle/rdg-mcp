@@ -679,7 +679,15 @@ document.addEventListener('keydown', e => {
   if (e.key === 'ArrowLeft' || e.key === 'PageUp') $('pg-prev').click();
   if (e.key === 'ArrowRight' || e.key === 'PageDown') $('pg-next').click();
 });
-load();
+load().then(() => {
+  /* URL hash 直开（#read=文件名——深链/截图验证/分享） */
+  const m = location.hash.match(/^#read=(.+)$/);
+  if (m) {
+    const fn = decodeURIComponent(m[1]);
+    const b = books.find(x => x.filename === fn);
+    if (b) openReader(b);
+  }
+});
 </script>
 </body>
 </html>
