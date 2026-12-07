@@ -785,6 +785,7 @@ load().then(() => {
     const b = books.find(x => x.filename === fn);
     if (b) openReader(b);
   }
+  else if (location.hash === '#view=cover') setView('cover');
 });
 </script>
 </body>
