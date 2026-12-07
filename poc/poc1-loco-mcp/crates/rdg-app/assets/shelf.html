@@ -163,7 +163,8 @@
   }
   body.cover #covers { display: grid; }
   body.cover table { display: none; }
-  body.cover #list { overflow-y: auto; }
+  /* 面板显式高（grid item 高度钉死——内容滚动不吃轨道） */
+  body.cover #list { overflow-y: auto; height: calc(100vh - 48px); }
   .book {
     background: var(--panel); border-radius: 8px; padding: 10px;
     cursor: pointer; transition: transform .12s;
