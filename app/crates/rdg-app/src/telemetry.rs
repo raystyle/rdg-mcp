@@ -164,6 +164,26 @@ pub fn init<H: Hooks>(ctx: &AppContext) -> loco_rs::Result<()> {
     let registry = Registry::default().with(stdout).with(otel_logs).with(filter);
     registry.init();
 
+    // 自管导出泵（PoC-29 判例）：OTel rt 形 PeriodicReader /
+    // BatchSpanProcessor 的内部 task 在 Loco boot 形态下静默不 fire
+    // （裸 tokio::main 探针全通、生产零包——logs 的事件驱动批除外）。
+    // 自管 loop 每 60s force_flush 两 provider 兜底导出。
+    let tracer_pump = TRACER_PROVIDER.get().cloned();
+    let meter_pump = METER_PROVIDER.get().cloned();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        tick.tick().await; // interval 首跳立即——跳过对齐周期
+        loop {
+            tick.tick().await;
+            if let Some(t) = &tracer_pump {
+                let _ = t.force_flush();
+            }
+            if let Some(m) = &meter_pump {
+                let _ = m.force_flush();
+            }
+        }
+    });
+
     tracing::info!(
         service = service_name(),
         "otlp telemetry enabled (logs + traces + metrics)"
