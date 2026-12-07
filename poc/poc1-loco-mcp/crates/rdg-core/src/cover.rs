@@ -69,9 +69,20 @@ fn read_entry_bytes<R: std::io::Read + std::io::Seek>(
 }
 
 /// 取标签属性（极简 XML 面——`<rootfile full-path="…">`）。
+/// 标签名须整词匹配（`<rootfile` 不吃 `<rootfiles` 前缀撞）。
 fn extract_attr(xml: &str, tag: &str, attr: &str) -> Option<String> {
     let lower = xml.to_ascii_lowercase();
-    let tag_pos = lower.find(&format!("<{tag}"))?;
+    let needle = format!("<{tag}");
+    let mut from = 0usize;
+    let tag_pos = loop {
+        let pos = lower[from..].find(&needle)? + from;
+        // 词边界：标签名后是空白或 >（否则是更长标签名的开头）
+        let after = lower[pos + needle.len()..].chars().next()?;
+        if after == '>' || after.is_whitespace() {
+            break pos;
+        }
+        from = pos + needle.len();
+    };
     let end = lower[tag_pos..].find('>')? + tag_pos;
     let seg = &xml[tag_pos..end];
     let attr = format!("{attr}=");
@@ -85,7 +96,7 @@ fn extract_attr(xml: &str, tag: &str, attr: &str) -> Option<String> {
 
 /// manifest item 里 properties="cover-image" 的 href（属性序不定）。
 fn opf_item_with_properties(opf: &str, prop: &str) -> Option<String> {
-    for item in opf.split('<').filter(|s| s.starts_with("item")) {
+    for item in opf.split('<').filter(|s| s.starts_with("item ") || s.starts_with("item/")) {
         if item.contains(&format!("properties=\"{prop}\"")) {
             if let Some(href) = extract_attr(&format!("<{item}"), "item", "href") {
                 return Some(href);
@@ -96,7 +107,7 @@ fn opf_item_with_properties(opf: &str, prop: &str) -> Option<String> {
 }
 
 fn extract_meta_cover_id(opf: &str) -> Option<String> {
-    for meta in opf.split('<').filter(|s| s.starts_with("meta")) {
+    for meta in opf.split('<').filter(|s| s.starts_with("meta ") || s.starts_with("meta/")) {
         if meta.contains("name=\"cover\"") {
             return extract_attr(&format!("<{meta}"), "meta", "content");
         }
@@ -105,7 +116,7 @@ fn extract_meta_cover_id(opf: &str) -> Option<String> {
 }
 
 fn extract_item_href_by_id(opf: &str, id: &str) -> Option<String> {
-    for item in opf.split('<').filter(|s| s.starts_with("item")) {
+    for item in opf.split('<').filter(|s| s.starts_with("item ") || s.starts_with("item/")) {
         if item.contains(&format!("id=\"{id}\"")) {
             return extract_attr(&format!("<{item}"), "item", "href");
         }
@@ -114,7 +125,7 @@ fn extract_item_href_by_id(opf: &str, id: &str) -> Option<String> {
 }
 
 fn first_image_href(opf: &str) -> Option<String> {
-    for item in opf.split('<').filter(|s| s.starts_with("item")) {
+    for item in opf.split('<').filter(|s| s.starts_with("item ") || s.starts_with("item/")) {
         if item.contains("media-type=\"image/") {
             return extract_attr(&format!("<{item}"), "item", "href");
         }
@@ -129,7 +140,13 @@ mod tests {
     /// 门控语料：E:/ebook 真书缺省跳（CI 无盘）。
     #[test]
     fn attr_extract_forms() {
-        let xml = r#"<rootfile full-path="OEBPS/content.opf" media-type="a"/>"#;
+        // 真书形：rootfiles 外层 + 缩进多行（词边界判例回归）
+        let xml = r#"<?xml version="1.0"?>
+<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+     <rootfile full-path="OEBPS/content.opf" media-type="a"/>
+  </rootfiles>
+</container>"#;
         assert_eq!(
             extract_attr(xml, "rootfile", "full-path").as_deref(),
             Some("OEBPS/content.opf")
