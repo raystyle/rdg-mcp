@@ -583,11 +583,15 @@ document.addEventListener('keydown', e => {
 });
 load().then(() => {
   /* URL hash 直开（#read=文件名——深链/截图验证/分享） */
-  const m = location.hash.match(/^#read=(.+)$/);
+  const m = location.hash.match(/^#read=([^&]+)/);
   if (m) {
     const fn = decodeURIComponent(m[1]);
     const b = books.find(x => x.filename === fn);
-    if (b) openReader(b);
+    if (b) openReader(b).then(() => {
+      // 深链验证形：#read=xxx&toc 自动开目录（servo 截图/验收入口）
+      if (location.hash.includes('&toc'))
+        document.getElementById('r-toc')?.classList.add('open');
+    });
   }
   else if (location.hash === '#view=cover') setView('cover');
 });
