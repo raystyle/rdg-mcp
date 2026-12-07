@@ -31,6 +31,8 @@
   :focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { height: 100%; }
+  /* grid 面板 min 归零（min-height/width:auto 会让内容把 1fr 轨道撑爆） */
+  #left, #list, #detail, #reader { min-height: 0; min-width: 0; }
   body {
     font-family: -apple-system, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
     background: var(--bg); color: var(--text); overflow: hidden;
