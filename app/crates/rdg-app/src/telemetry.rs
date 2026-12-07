@@ -127,7 +127,10 @@ pub fn init<H: Hooks>(ctx: &AppContext) -> loco_rs::Result<()> {
     global::set_tracer_provider(tracer_provider.clone());
     let _ = TRACER_PROVIDER.set(tracer_provider);
 
-    // metrics（PoC-29）：PeriodicReader 60s 批量导出——工具调用频次/时延
+    // metrics（PoC-29）：PeriodicReader 60s 批量导出——工具调用频次/时延。
+    // 判例（同 logs/traces 的 Batch processor）：reqwest async exporter
+    // 须 rt 形 reader（默认 PeriodicReader 在自有 std 线程 block_on 驱动
+    // async reqwest → tokio reactor panic「there is no reactor running」）。
     let metric_exporter = opentelemetry_otlp::MetricExporter::builder()
         .with_http()
         .with_protocol(opentelemetry_otlp::Protocol::HttpBinary)
@@ -136,9 +139,12 @@ pub fn init<H: Hooks>(ctx: &AppContext) -> loco_rs::Result<()> {
     let meter_provider = SdkMeterProvider::builder()
         .with_resource(resource())
         .with_reader(
-            opentelemetry_sdk::metrics::PeriodicReader::builder(metric_exporter)
-                .with_interval(std::time::Duration::from_secs(60))
-                .build(),
+            opentelemetry_sdk::metrics::periodic_reader_with_async_runtime::PeriodicReader::builder(
+                metric_exporter,
+                opentelemetry_sdk::runtime::Tokio,
+            )
+            .with_interval(std::time::Duration::from_secs(60))
+            .build(),
         )
         .build();
     global::set_meter_provider(meter_provider.clone());

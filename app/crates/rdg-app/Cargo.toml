@@ -38,7 +38,7 @@ include_dir = { workspace = true }
 futures = "0.3"
 migration = { path = "migration" }
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace", "logs", "metrics"] }
-opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["rt-tokio", "trace", "logs", "metrics", "experimental_logs_batch_log_processor_with_async_runtime", "experimental_trace_batch_span_processor_with_async_runtime"] }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["rt-tokio", "trace", "logs", "metrics", "experimental_logs_batch_log_processor_with_async_runtime", "experimental_trace_batch_span_processor_with_async_runtime", "experimental_metrics_periodicreader_with_async_runtime"] }
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "reqwest-client", "trace", "logs", "metrics"] }
 opentelemetry-appender-tracing = "0.33.1"
 
