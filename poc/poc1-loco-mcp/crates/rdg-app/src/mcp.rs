@@ -308,6 +308,32 @@ pub struct NormalizeMetaArgs {
     pub fix_creators_json: bool,
 }
 
+/// organize_item 工具参数（PoC-21 agent 自动组织面）。
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct OrganizeItemArgs {
+    /// entries 行 id。
+    pub entry_id: i32,
+    /// 指派进的 collection id 清单（list_organize 查）。
+    #[serde(default)]
+    pub add_collections: Vec<i32>,
+    /// 移出的 collection id 清单。
+    #[serde(default)]
+    pub remove_collections: Vec<i32>,
+    /// 打的标签名清单（不存在即建）。
+    #[serde(default)]
+    pub add_tags: Vec<String>,
+    /// 删的标签名清单。
+    #[serde(default)]
+    pub remove_tags: Vec<String>,
+    /// auto | manual（agent 打标用 auto）。
+    #[serde(default = "default_organize_origin")]
+    pub origin: String,
+}
+
+fn default_organize_origin() -> String {
+    "auto".to_string()
+}
+
 #[tool_router]
 impl McpServer {
     /// 应用与桥接状态。
@@ -923,6 +949,83 @@ impl McpServer {
                 "deleted_chunks": deleted,
                 "s3_key": key,
                 "note": "index + entries removed; S3 archive kept",
+            }))
+            .unwrap_or_default(),
+        )]))
+    }
+
+    /// 组织条目（PoC-21 agent 自动组织面）：指派 collection / 打删标签。
+    #[tool(description = "Organize a document: assign it to collections and add/remove tags (Zotero-style playlists — items belong to many collections). Collections are referenced by id (see list_organize); tags by name (created on demand). origin=auto marks agent-generated tags, manual for user ones. Use this to auto-file documents into the library after ingestion.")]
+    async fn organize_item(
+        &self,
+        Parameters(args): Parameters<OrganizeItemArgs>,
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let mut _span = ToolSpan::start("organize_item");
+        let body = crate::controllers::organize::OrganizeItemBody {
+            add_collections: args.add_collections,
+            remove_collections: args.remove_collections,
+            add_tags: args.add_tags,
+            remove_tags: args.remove_tags,
+            origin: args.origin,
+        };
+        match crate::controllers::organize::organize_item(&self.ctx, args.entry_id, &body).await {
+            Ok(()) => Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "entry_id": args.entry_id,
+                    "ok": true,
+                }))
+                .unwrap_or_default(),
+            )])),
+            Err(err) => {
+                _span.mark_error(&err);
+                Ok(CallToolResult::error(vec![rmcp::model::ContentBlock::text(err)]))
+            }
+        }
+    }
+
+    /// 组织面清单（PoC-21）：collections 树 + tags 及计数。
+    #[tool(description = "List the library's organization state: all collections (id/name/parent/count) and tags (id/name/origin/count). Use before organize_item to discover collection ids and existing tag names.")]
+    async fn list_organize(&self) -> Result<CallToolResult, rmcp::ErrorData> {
+        use sea_orm::{EntityTrait, QueryOrder};
+        let collections = crate::models::collections::Entity::find()
+            .order_by_asc(crate::models::collections::Column::Id)
+            .all(&self.ctx.db)
+            .await
+            .map_err(|e| rmcp::ErrorData::internal_error(e.to_string(), None))?;
+        let tags = crate::models::tags::Entity::find()
+            .order_by_asc(crate::models::tags::Column::Name)
+            .all(&self.ctx.db)
+            .await
+            .map_err(|e| rmcp::ErrorData::internal_error(e.to_string(), None))?;
+        let ics = crate::models::item_collections::Entity::find()
+            .all(&self.ctx.db)
+            .await
+            .map_err(|e| rmcp::ErrorData::internal_error(e.to_string(), None))?;
+        let its = crate::models::item_tags::Entity::find()
+            .all(&self.ctx.db)
+            .await
+            .map_err(|e| rmcp::ErrorData::internal_error(e.to_string(), None))?;
+        let collections: Vec<serde_json::Value> = collections
+            .iter()
+            .map(|c| {
+                serde_json::json!({
+                    "id": c.id, "name": c.name, "parent_id": c.parent_id,
+                    "count": ics.iter().filter(|x| x.collection_id == c.id).count(),
+                })
+            })
+            .collect();
+        let tags: Vec<serde_json::Value> = tags
+            .iter()
+            .map(|t| {
+                serde_json::json!({
+                    "id": t.id, "name": t.name, "origin": t.origin,
+                    "count": its.iter().filter(|x| x.tag_id == t.id).count(),
+                })
+            })
+            .collect();
+        Ok(CallToolResult::success(vec![rmcp::model::ContentBlock::text(
+            serde_json::to_string_pretty(&serde_json::json!({
+                "collections": collections, "tags": tags,
             }))
             .unwrap_or_default(),
         )]))

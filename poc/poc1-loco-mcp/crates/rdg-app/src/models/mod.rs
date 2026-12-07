@@ -4,5 +4,9 @@
 #[allow(unknown_lints, clippy::empty_enums)]
 pub mod _entities;
 pub mod collect_jobs;
+pub mod collections;
 pub mod entries;
+pub mod item_collections;
+pub mod item_tags;
+pub mod tags;
 pub mod users;

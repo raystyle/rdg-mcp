@@ -120,6 +120,28 @@
   }
   .nav-item.expanded .twisty { transform: rotate(90deg); }
   .nav-item .ni-icon { font-size: 13px; width: 18px; text-align: center; flex: none; }
+  /* 标签面（左栏选择器 + 详情面板 chips） */
+  #tag-list { padding: 4px 8px; display: flex; flex-wrap: wrap; gap: 4px; }
+  .tag-chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 11px; padding: 2px 8px; border-radius: 10px;
+    background: var(--fill-tertiary); color: var(--dim); cursor: pointer;
+    border: 1px solid transparent; transition: all .12s; user-select: none;
+  }
+  .tag-chip:hover { color: var(--text); background: var(--fill-quaternary); }
+  .tag-chip.on { background: var(--fill-quinary); color: var(--text); border-color: var(--accent); }
+  .tag-chip .count { font-size: 10px; color: var(--faint); }
+  .tag-chip.col { border-radius: 4px; }
+  .d-tags { padding: 8px 12px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .tag-add {
+    appearance: none; background: transparent; border: 1px dashed var(--border);
+    color: var(--dim); font-size: 11px; padding: 2px 8px; border-radius: 10px;
+    cursor: pointer; height: 22px;
+  }
+  .tag-add:hover { color: var(--accent); border-color: var(--accent); }
+  #collections .nav-item { position: relative; }
+  #collections .nav-item.drag-over { background: var(--fill-quaternary); outline: 1px solid var(--accent); }
+  tbody tr[draggable="true"] { -webkit-user-drag: element; }
 
   /* ===== 中栏：列表 ===== */
   #list { grid-area: list; overflow-y: auto; position: relative; }
@@ -371,8 +393,11 @@
   <div class="nav-item" data-kind="ebook"><span class="ni-icon" style="margin-left:10px">📕</span>电子书 <span class="count" id="c-ebook"></span></div>
   <div class="nav-item" data-kind="text"><span class="ni-icon" style="margin-left:10px">📝</span>文档 <span class="count" id="c-text"></span></div>
   <div class="nav-item" data-kind="html"><span class="ni-icon" style="margin-left:10px">🌐</span>网页 <span class="count" id="c-html"></span></div>
-  <div class="group-label">库</div>
-  <div class="nav-item" id="recent"><span class="ni-icon">🕘</span>最近入库</div>
+  <div class="group-label">收藏夹</div>
+  <div id="collections"></div>
+  <div class="nav-item" id="new-collection"><span class="ni-icon">＋</span>新建收藏夹</div>
+  <div class="group-label">标签</div>
+  <div id="tag-list"></div>
 </div>
 <div class="col-handle" id="h-left" title="拖动调宽 · 双击隐藏"></div>
 <div id="list">
@@ -412,6 +437,10 @@
 const PAL = ['#5d5f8d','#6d5f8d','#5f6d8d','#5f8d87','#8d5f6b','#6b8d5f','#8d7a5f','#5f7a8d','#7d5f8d','#5f8d6b'];
 const KIND_LABEL = {pdf:'PDF', ebook:'电子书', text:'文档', html:'网页', image:'图片', unsupported:'—'};
 let books = [], filter = 'all', sel = null;
+let collections = [], tags = [];
+let curCollection = null;          // 选中收藏夹 id（null=全部）
+let activeTags = new Set();        // 标签选择器激活集（OR 过滤）
+let entryTags = {};                // entry_id → [tag names]（过滤用）
 let sortKey = null, sortDir = 'desc';
 const sortVal = (b, k) => {
   if (k === 'title') return (disp(b) || '').toLowerCase();
@@ -455,11 +484,109 @@ async function load() {
   const cnt = k => k==='all' ? books.length : books.filter(b=>b.kind===k).length;
   for (const k of ['all','pdf','ebook','text','html'])
     $('c-'+k).textContent = cnt(k) || '';
+  await loadOrganize();
   render();
 }
+
+/* ===== 组织面（PoC-21：collections + tags） ===== */
+async function loadOrganize() {
+  const d = await (await fetch('/api/organize')).json();
+  collections = d.collections || [];
+  tags = d.tags || [];
+  // entry_id → {collections: [cid], tags: [name]}（服务端聚合面）
+  entryTags = d.entry_tags || {};
+  for (const b of books) {
+    const rel = entryTags[b.id] || {};
+    b._cols = rel.collections || [];
+    b._tags = rel.tags || [];
+  }
+  renderCollections();
+  renderTags();
+}
+function collectionChildren(pid) {
+  return collections.filter(c => c.parent_id === pid);
+}
+function renderCollections() {
+  const host = $('collections');
+  host.innerHTML = '';
+  const build = (pid, depth) => {
+    for (const c of collectionChildren(pid)) {
+      const el = document.createElement('div');
+      el.className = 'nav-item' + (curCollection === c.id ? ' on' : '');
+      el.style.paddingLeft = (12 + depth * 16) + 'px';
+      el.dataset.cid = c.id;
+      el.draggable = false;
+      el.innerHTML = `<span class="ni-icon">📁</span>${esc(c.name)} <span class="count">${c.count || ''}</span>`;
+      el.onclick = () => { curCollection = curCollection === c.id ? null : c.id; renderCollections(); render(); };
+      el.oncontextmenu = e => { e.preventDefault(); collectionMenu(c); };
+      // 拖放：中栏行拖入收藏夹即指派（playlist 语义——本体不动）
+      el.ondragover = e => { e.preventDefault(); el.classList.add('drag-over'); };
+      el.ondragleave = () => el.classList.remove('drag-over');
+      el.ondrop = async e => {
+        e.preventDefault(); el.classList.remove('drag-over');
+        const id = parseInt(e.dataTransfer.getData('text/entry-id'));
+        if (isNaN(id)) return;
+        await fetch(`/api/entries/${id}/organize`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ add_collections: [c.id] }),
+        });
+        await loadAll();
+      };
+      host.appendChild(el);
+      build(c.id, depth + 1);
+    }
+  };
+  build(null, 0);
+}
+function collectionMenu(c) {
+  const name = prompt('重命名收藏夹（清空 = 删除）', c.name);
+  if (name === null) return;
+  if (name.trim() === '') {
+    if (confirm(`删除收藏夹「${c.name}」？（条目本体不动）`)) {
+      fetch(`/api/collections/${c.id}`, { method: 'DELETE' }).then(loadAll);
+    }
+  } else {
+    fetch(`/api/collections/${c.id}`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: name.trim() }),
+    }).then(loadAll);
+  }
+}
+$('new-collection').onclick = () => {
+  const name = prompt('收藏夹名称');
+  if (!name || !name.trim()) return;
+  fetch('/api/collections', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: name.trim() }),
+  }).then(loadAll);
+};
+function renderTags() {
+  const host = $('tag-list');
+  host.innerHTML = '';
+  for (const t of tags) {
+    const el = document.createElement('div');
+    el.className = 'tag-chip' + (activeTags.has(t.name) ? ' on' : '');
+    el.innerHTML = `${esc(t.name)} <span class="count">${t.count || ''}</span>`;
+    el.onclick = () => {
+      if (activeTags.has(t.name)) activeTags.delete(t.name);
+      else activeTags.add(t.name);
+      renderTags(); render();
+    };
+    host.appendChild(el);
+  }
+}
+async function loadAll() {
+  await load();
+}
 function render() {
-  const rows = (filter==='all' ? books : books.filter(b=>b.kind===filter))
-    .slice()
+  let rows = (filter==='all' ? books : books.filter(b=>b.kind===filter));
+  // 收藏夹过滤（playlist 语义：关系已随 fetchEntryRelations 挂 _cols）
+  if (curCollection != null)
+    rows = rows.filter(b => (b._cols || []).includes(curCollection));
+  // 标签过滤（OR：任一命中）
+  if (activeTags.size)
+    rows = rows.filter(b => (b._tags || []).some(t => activeTags.has(t)));
+  rows = rows.slice()
     .sort((a,b) => {
       if (!sortKey) return b.id - a.id;
       const av = sortVal(a, sortKey), bv = sortVal(b, sortKey);
@@ -479,6 +606,8 @@ function render() {
       <td class="dim">${b.chunks}</td>
       <td class="dim">${(b.created_at||'').slice(0,10)}</td>`;
     tr.onclick = () => select(b, tr);
+    tr.draggable = true;
+    tr.ondragstart = e => { e.dataTransfer.setData('text/entry-id', String(b.id)); e.dataTransfer.effectAllowed = 'copy'; };
     tb.appendChild(tr);
   }
   const cv = $('covers'); cv.innerHTML = '';
@@ -524,12 +653,70 @@ function select(b, tr) {
       <dl class="kv">${kv.map(([k,v])=>`<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
     </div>
     <div class="section">
+      <div class="sec-head" onclick="this.parentElement.classList.toggle('collapsed')">标签</div>
+      <div class="d-tags">
+        ${(b._tags || []).map(t => `<span class="tag-chip on" data-tag="${esc(t)}">${esc(t)} ✕</span>`).join('')}
+        <button class="tag-add" id="d-tag-add">＋ 标签</button>
+      </div>
+    </div>
+    <div class="section">
+      <div class="sec-head" onclick="this.parentElement.classList.toggle('collapsed')">收藏夹</div>
+      <div class="d-tags">
+        ${(b._cols || []).map(cid => {
+          const col = collections.find(x => x.id === cid);
+          return col ? `<span class="tag-chip on col" data-cid="${cid}">📁 ${esc(col.name)} ✕</span>` : '';
+        }).join('')}
+        <button class="tag-add" id="d-col-add">＋ 收藏夹</button>
+      </div>
+    </div>
+    <div class="section">
       <div class="sec-head" onclick="this.parentElement.classList.toggle('collapsed')">操作</div>
       <dl class="kv"><dt>检索</dt><dd><a href="#" id="d-search">在 MCP search_content 中查询此书</a></dd>
       <dt>资源</dt><dd><code>@rdg://doc/${esc(b.filename)}</code></dd></dl>
     </div>`;
   $('d-read').onclick = () => openReader(b);
   $('d-cite').onclick = () => navigator.clipboard?.writeText(`@rdg://doc/${b.filename}`);
+  // 标签/收藏夹指派（PoC-21 组织面）
+  $('d-tag-add').onclick = async () => {
+    const name = prompt('标签名（逗号分隔可多个）');
+    if (!name) return;
+    const add = name.split(',').map(s => s.trim()).filter(Boolean);
+    await fetch(`/api/entries/${b.id}/organize`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ add_tags: add }),
+    });
+    await loadAll(); select(b, null);
+  };
+  document.querySelectorAll('.d-tags .tag-chip[data-tag]').forEach(el => {
+    el.onclick = async () => {
+      await fetch(`/api/entries/${b.id}/organize`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ remove_tags: [el.dataset.tag] }),
+      });
+      await loadAll(); select(b, null);
+    };
+  });
+  $('d-col-add').onclick = async () => {
+    const names = collections.map(c => `${c.id}. ${c.name}`).join('\n');
+    const idStr = prompt(`收藏夹 id（可多个，逗号分隔）：\n${names || '（先新建收藏夹）'}`);
+    if (!idStr) return;
+    const ids = idStr.split(',').map(s => parseInt(s.trim())).filter(n => !isNaN(n));
+    if (!ids.length) return;
+    await fetch(`/api/entries/${b.id}/organize`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ add_collections: ids }),
+    });
+    await loadAll(); select(b, null);
+  };
+  document.querySelectorAll('.d-tags .tag-chip[data-cid]').forEach(el => {
+    el.onclick = async () => {
+      await fetch(`/api/entries/${b.id}/organize`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ remove_collections: [parseInt(el.dataset.cid)] }),
+      });
+      await loadAll(); select(b, null);
+    };
+  });
 }
 
 /* 左栏过滤（阅读态点左栏 = 退出阅读回列表） */
