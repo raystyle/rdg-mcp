@@ -406,6 +406,7 @@ applyCols();
 /* ===== 阅读器（foliate-js 真排版 / PDF iframe 原生 / 纯文本分页） ===== */
 const FOLIATE_EXTS = /\.(epub|mobi|azw3|fb2|cbz)$/i;
 let foliateView = null;
+let tocUI = null; // { element, setCurrentHref }——relocate 高亮当前章用
 
 function setReaderMode(mode) {
   // data-mode 驱动三分派互斥（CSS 单一真源）
@@ -458,10 +459,11 @@ async function openReader(b) {
       // TOC 侧栏（vendored foliate ui/tree.js——ARIA 树形 + goTo 跳章）
       const tocHost = $('r-toc');
       if (foliateView.book?.toc?.length) {
-        const tocView = createTOCView(foliateView.book.toc, href => {
+        // createTOCView 返回 { element, setCurrentHref }——挂 .element
+        tocUI = createTOCView(foliateView.book.toc, href => {
           foliateView.goTo(href).then(() => tocHost.classList.remove('open'));
         });
-        tocHost.replaceChildren(tocView);
+        tocHost.replaceChildren(tocUI.element);
       } else {
         tocHost.textContent = '（无目录）';
       }
@@ -474,6 +476,7 @@ async function openReader(b) {
       foliateView.addEventListener('relocate', e => {
         const { section, size, cfi } = e.detail || {};
         if (size) $('pg-info').textContent = `${Math.round(section.current / size * 100)}%`;
+        if (e.detail?.tocItem?.href && tocUI?.setCurrentHref) tocUI.setCurrentHref(e.detail.tocItem.href);
         if (cfi && b.id) {
           clearTimeout(locTimer);
           locTimer = setTimeout(() => {
