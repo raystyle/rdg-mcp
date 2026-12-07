@@ -3,7 +3,7 @@
 //! （readest 同款——EPUB/MOBI/FB2/CBZ 真排版；PDF iframe 原生）。
 //! MCP Resources 面的浏览器镜像——同一 entries/S3 数据源。
 
-use axum::response::Html;
+use axum::response::Response;
 use loco_rs::prelude::*;
 use serde::Deserialize;
 
@@ -13,8 +13,16 @@ static VENDOR_ASSETS: include_dir::Dir<'_> =
     include_dir!("$CARGO_MANIFEST_DIR/assets/vendor");
 
 /// 书架页（编译期内嵌单文件——无静态目录依赖）。
-async fn shelf_page() -> Result<Html<&'static str>> {
-    Ok(Html(include_str!("../../assets/shelf.html")))
+/// no-cache：HTML 内嵌 JS/CSS 随镜像更新，缓存会锁死旧版 UI
+/// （多轮 UI 修复用户端仍见旧乱的根因之一）。
+async fn shelf_page() -> Result<Response> {
+    let html = include_str!("../../assets/shelf.html");
+    axum::http::Response::builder()
+        .status(axum::http::StatusCode::OK)
+        .header("content-type", "text/html; charset=utf-8")
+        .header("cache-control", "no-cache")
+        .body(axum::body::Body::from(html))
+        .map_err(|e| Error::BadRequest(e.to_string()))
 }
 
 /// foliate-js 静态资产（include_dir 内嵌——E:/epub 阅读器渲染内核
