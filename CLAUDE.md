@@ -23,13 +23,13 @@ Linux 常驻 Docker 部署，agent 远程接入，CPU-only。
 ## 命令面（本地）
 
 ```bash
-# PoC-1（Loco × rmcp 桥接）
-cd poc/poc1-loco-mcp
+# 主工程（PoC-1 起家已转正——新实验另开 poc/<编号>-<slug>）
+cd app
 cargo loco start            # 起服务（/  /api/ping  /mcp）
 cargo loco doctor           # 诊断
 cargo test                  # 请求级测试
 
-# PoC-22 web 前端（Vite 工程——改 UI 只跑这里，不碰 cargo）
+# web 前端（Vite 工程——改 UI 只跑这里，不碰 cargo）
 cd web
 npm install                 # 首次
 npx vite build              # 产物进 crates/rdg-app/assets/web/（随 git 提交）

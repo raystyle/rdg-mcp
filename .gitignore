@@ -30,7 +30,7 @@ Thumbs.db
 
 # Claude Code 本地运行态（cache/hook 状态，非仓内容）
 .claude/state/
-poc/poc1-loco-mcp/.claude/state/
+app/.claude/state/
 .ccoe-grant/
 
 # ccoe 资源发放（加密件，密文也不进远端）
@@ -38,3 +38,4 @@ grant-*.yaml
 
 # PoC-22 web frontend (Vite)
 poc/poc1-loco-mcp/web/node_modules/
+app/.claude/state/
