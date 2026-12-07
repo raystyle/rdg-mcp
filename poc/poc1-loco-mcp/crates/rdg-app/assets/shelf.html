@@ -532,14 +532,22 @@ function select(b, tr) {
   $('d-cite').onclick = () => navigator.clipboard?.writeText(`@rdg://doc/${b.filename}`);
 }
 
-/* 左栏过滤 */
+/* 左栏过滤（阅读态点左栏 = 退出阅读回列表） */
+function exitReader() {
+  if (document.body.classList.contains('reading')) {
+    document.body.classList.remove('reading');
+    foliateTeardown();
+  }
+}
 document.querySelectorAll('.nav-item[data-kind]').forEach(n => n.onclick = () => {
+  exitReader();
   document.querySelectorAll('.nav-item').forEach(x=>x.classList.remove('on'));
   n.classList.add('on'); filter = n.dataset.kind; render();
 });
 $('vt-list').onclick = () => setView('list');
 $('vt-cover').onclick = () => setView('cover');
 function setView(v) {
+  exitReader();
   document.body.classList.toggle('cover', v === 'cover');
   $('vt-cover').classList.toggle('on', v === 'cover');
   $('vt-list').classList.toggle('on', v !== 'cover');
@@ -761,11 +769,11 @@ function updPager() {
 }
 $('pg-prev').onclick = () => { if (rPage>0) { rPage--; renderPage(); updPager(); } };
 $('pg-next').onclick = () => { if (rPage<rPages.length-1) { rPage++; renderPage(); updPager(); } };
-$('r-back').onclick = () => { document.body.classList.remove('reading'); foliateTeardown(); };
+$('r-back').onclick = exitReader;
 $('r-copy').onclick = () => navigator.clipboard?.writeText(`@rdg://doc/${sel?.filename||''}`);
 document.addEventListener('keydown', e => {
   if (!document.body.classList.contains('reading')) return;
-  if (e.key === 'Escape') { document.body.classList.remove('reading'); foliateTeardown(); }
+  if (e.key === 'Escape') exitReader();
   if (e.key === 'ArrowLeft' || e.key === 'PageUp') $('pg-prev').click();
   if (e.key === 'ArrowRight' || e.key === 'PageDown') $('pg-next').click();
 });
