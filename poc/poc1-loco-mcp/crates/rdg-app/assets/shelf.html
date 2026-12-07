@@ -35,9 +35,29 @@
     font-family: -apple-system, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
     background: var(--bg); color: var(--text); overflow: hidden;
     display: grid; grid-template-rows: 48px 1fr;
-    grid-template-columns: 240px 1fr 340px;
-    grid-template-areas: "top top top" "left list detail";
+    --col-left: 240px; --col-detail: 340px;
+    grid-template-columns: var(--col-left) 5px 1fr 5px var(--col-detail);
+    grid-template-areas: "top top top top top" "left h1 list h2 detail";
   }
+  /* 列宽 JS 拖动驱动（CSS 变量单一真源） */
+  body.dragging { cursor: col-resize; user-select: none; }
+  body.dragging * { pointer-events: none; }
+  .col-handle {
+    grid-area: h1; width: 5px; cursor: col-resize; z-index: 10;
+    background: transparent; position: relative;
+  }
+  #h-detail { grid-area: h2; }
+  .col-handle:hover, .col-handle.on { background: var(--fill-quaternary); }
+  .col-handle::after {
+    content: ""; position: absolute; inset: 6px 2px;
+    border-radius: 2px; background: var(--border);
+  }
+  .col-handle:hover::after, .col-handle.on::after { background: var(--accent); }
+  /* 列折叠（把手隐藏，面积列宽归零） */
+  body.no-left { --col-left: 0px; }
+  body.no-left #left, body.no-left #h-left { display: none; }
+  body.no-detail { --col-detail: 0px; }
+  body.no-detail #detail, body.no-detail #h-detail { display: none; }
   /* ===== 顶栏 ===== */
   #top {
     grid-area: top; display: flex; align-items: center; gap: 10px;
@@ -141,6 +161,7 @@
   }
   body.cover #covers { display: grid; }
   body.cover table { display: none; }
+  body.cover #list { overflow-y: auto; }
   .book {
     background: var(--panel); border-radius: 8px; padding: 10px;
     cursor: pointer; transition: transform .12s;
@@ -149,8 +170,10 @@
   .cover {
     aspect-ratio: 3/4; border-radius: 4px; margin-bottom: 8px;
     display: flex; align-items: center; justify-content: center;
-    font-size: 30px; font-weight: 700; color: rgba(255,255,255,.82);
-    text-shadow: 0 2px 6px rgba(0,0,0,.5); overflow: hidden;
+    font-size: 44px; font-weight: 700; color: rgba(255,255,255,.85);
+    text-shadow: 0 2px 8px rgba(0,0,0,.55); overflow: hidden;
+    /* 封面字母块（首字符大写态） */
+    text-transform: uppercase;
   }
   .book .t { font-size: 12px; line-height: 1.35; height: 2.7em;
     overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2;
@@ -226,8 +249,10 @@
   /* ===== 阅读器（视图态——Zotero tab 形，非模态跳转） ===== */
   /* grid 面积切换：body.reading 时 list+detail 让位给 reader */
   body.reading {
-    grid-template-areas: "top top top" "left reader reader";
+    grid-template-columns: var(--col-left) 5px 1fr 5px 0;
+    grid-template-areas: "top top top top top" "left h1 reader h2 detail";
   }
+  body.reading #h-detail { display: none; }
   body.reading #list, body.reading #detail { display: none; }
   #reader {
     display: none; grid-area: reader; flex-direction: column;
@@ -346,6 +371,7 @@
   <div class="group-label">库</div>
   <div class="nav-item" id="recent"><span class="ni-icon">🕘</span>最近入库</div>
 </div>
+<div class="col-handle" id="h-left" title="拖动调宽 · 双击隐藏"></div>
 <div id="list">
   <div id="hits-pop"><div class="h-title" id="hits-title"></div><div id="hits"></div></div>
   <table><thead><tr>
@@ -359,6 +385,7 @@
   <div class="covers" id="covers"></div>
   <div id="empty" style="display:none">资料库空——用 collect_start / zlib_ingest 采集</div>
 </div>
+<div class="col-handle" id="h-detail" title="拖动调宽 · 双击隐藏"></div>
 <div id="detail"><div class="placeholder">选择一条资料查看详情</div></div>
 
 <div id="reader">
@@ -507,10 +534,13 @@ document.querySelectorAll('.nav-item[data-kind]').forEach(n => n.onclick = () =>
   document.querySelectorAll('.nav-item').forEach(x=>x.classList.remove('on'));
   n.classList.add('on'); filter = n.dataset.kind; render();
 });
-$('vt-list').onclick = () => { document.body.classList.remove('cover');
-  $('vt-list').classList.add('on'); $('vt-cover').classList.remove('on'); };
-$('vt-cover').onclick = () => { document.body.classList.add('cover');
-  $('vt-cover').classList.add('on'); $('vt-list').classList.remove('on'); };
+$('vt-list').onclick = () => setView('list');
+$('vt-cover').onclick = () => setView('cover');
+function setView(v) {
+  document.body.classList.toggle('cover', v === 'cover');
+  $('vt-cover').classList.toggle('on', v === 'cover');
+  $('vt-list').classList.toggle('on', v !== 'cover');
+}
 
 /* 顶栏检索 */
 $('q').onkeydown = async e => {
@@ -536,6 +566,57 @@ document.addEventListener('click', e => {
   if (!e.target.closest('#hits-pop') && !e.target.closest('#q'))
     $('hits-pop').classList.remove('open');
 });
+
+/* ===== 三列拖宽/折叠（Zotero 分栏形——CSS 变量驱动，localStorage 记忆） ===== */
+function colState() {
+  try { return JSON.parse(localStorage.getItem('rdg-cols') || '{}'); }
+  catch { return {}; }
+}
+function applyCols() {
+  const s = colState();
+  document.body.style.setProperty('--col-left', (s.left || 240) + 'px');
+  document.body.style.setProperty('--col-detail', (s.detail || 340) + 'px');
+  document.body.classList.toggle('no-left', !!s.hideLeft);
+  document.body.classList.toggle('no-detail', !!s.hideDetail);
+}
+function saveCols(patch) {
+  localStorage.setItem('rdg-cols', JSON.stringify({ ...colState(), ...patch }));
+  applyCols();
+}
+function dragCol(handle, which) {
+  const onStart = e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const body = document.body;
+    body.classList.add('dragging'); handle.classList.add('on');
+    const startX = e.clientX;
+    const startW = which === 'left'
+      ? document.getElementById('left').getBoundingClientRect().width
+      : document.getElementById('detail').getBoundingClientRect().width;
+    const onMove = ev => {
+      const dx = which === 'left' ? ev.clientX - startX : startX - ev.clientX;
+      const w = Math.max(140, Math.min(520, startW + dx));
+      body.style.setProperty(which === 'left' ? '--col-left' : '--col-detail', w + 'px');
+    };
+    const onUp = () => {
+      body.classList.remove('dragging'); handle.classList.remove('on');
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+      const w = Math.round(which === 'left'
+        ? document.getElementById('left').getBoundingClientRect().width
+        : document.getElementById('detail').getBoundingClientRect().width);
+      saveCols(which === 'left' ? { left: w, hideLeft: false } : { detail: w, hideDetail: false });
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  };
+  handle.addEventListener('mousedown', onStart);
+  handle.addEventListener('dblclick', () =>
+    saveCols(which === 'left' ? { hideLeft: !colState().hideLeft } : { hideDetail: !colState().hideDetail }));
+}
+dragCol(document.getElementById('h-left'), 'left');
+dragCol(document.getElementById('h-detail'), 'detail');
+applyCols();
 
 /* ===== 阅读器（foliate-js 真排版 / PDF iframe 原生 / 纯文本分页） ===== */
 const FOLIATE_EXTS = /\.(epub|mobi|azw3|fb2|cbz)$/i;
@@ -574,13 +655,16 @@ async function openReader(b) {
     const host = $('r-foliate');
     host.innerHTML = '<div style="color:var(--dim);font-style:italic;padding:40px">加载中…</div>';
     try {
-      if (!foliateView) {
-        await import('/foliate/view.js');
-        foliateView = document.createElement('foliate-view');
-        foliateView.style.height = '100%';
-        host.appendChild(foliateView);
-      }
+      await import('/foliate/view.js');
+      foliateView = document.createElement('foliate-view');
+      foliateView.style.height = '100%';
+      host.appendChild(foliateView);
       await foliateView.open(`/api/raw/${encodeURIComponent(b.filename)}`);
+      // open 完成：清加载提示（挂在前面的占位会把 100% 高的
+      // foliate-view 顶出可视区——加载不动即此）
+      const tip = host.querySelector('div');
+      if (tip) tip.remove();
+      $('pg-info').textContent = '0%';
       foliateView.addEventListener('relocate', e => {
         const { section, size } = e.detail || {};
         if (size) $('pg-info').textContent = `${Math.round(section.current / size * 100)}%`;
