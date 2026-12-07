@@ -35,3 +35,6 @@ poc/poc1-loco-mcp/.claude/state/
 
 # ccoe 资源发放（加密件，密文也不进远端）
 grant-*.yaml
+
+# PoC-22 web frontend (Vite)
+poc/poc1-loco-mcp/web/node_modules/

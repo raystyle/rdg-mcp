@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rdg 资料库</title>
+  <script type="module" crossorigin src="/assets/index-xBAn8JJG.js"></script>
+  <link rel="stylesheet" crossorigin href="/assets/index-SpZFcr-6.css">
+</head>
+<body>
+<div id="top">
+  <div class="logo">rdg<span>·</span>资料库</div>
+  <input id="q" placeholder="搜索资料库内容（语义 + 关键词）— Enter">
+  <div class="view-toggle">
+    <button id="vt-list" class="on" title="列表视图">☰</button>
+    <button id="vt-cover" title="封面视图">▦</button>
+  </div>
+  <span class="stats" id="stats"></span>
+</div>
+<div id="left">
+  <div class="group-label">类型</div>
+  <div class="nav-item on" data-kind="all"><span class="ni-icon">📚</span>我的资料库 <span class="count" id="c-all"></span></div>
+  <div class="nav-item" data-kind="pdf"><span class="ni-icon" style="margin-left:10px">📄</span>PDF <span class="count" id="c-pdf"></span></div>
+  <div class="nav-item" data-kind="ebook"><span class="ni-icon" style="margin-left:10px">📕</span>电子书 <span class="count" id="c-ebook"></span></div>
+  <div class="nav-item" data-kind="text"><span class="ni-icon" style="margin-left:10px">📝</span>文档 <span class="count" id="c-text"></span></div>
+  <div class="nav-item" data-kind="html"><span class="ni-icon" style="margin-left:10px">🌐</span>网页 <span class="count" id="c-html"></span></div>
+  <div class="group-label">收藏夹</div>
+  <div id="collections"></div>
+  <div class="nav-item" id="new-collection"><span class="ni-icon">＋</span>新建收藏夹</div>
+  <div class="group-label">标签</div>
+  <div id="tag-list"></div>
+</div>
+<div class="col-handle" id="h-left" title="拖动调宽 · 双击隐藏"></div>
+<div id="list">
+  <div id="hits-pop"><div class="h-title" id="hits-title"></div><div id="hits"></div></div>
+  <table><thead><tr>
+    <th data-key="title" style="width:40%">标题 <span class="sort-arrow"></span></th>
+    <th data-key="creator" style="width:20%">作者 <span class="sort-arrow"></span></th>
+    <th data-key="pub_date" style="width:9%">年份 <span class="sort-arrow"></span></th>
+    <th data-key="kind" style="width:9%">类型 <span class="sort-arrow"></span></th>
+    <th data-key="chunks" style="width:9%">段落 <span class="sort-arrow"></span></th>
+    <th data-key="id" style="width:11%">入库 <span class="sort-arrow"></span></th>
+  </tr></thead><tbody id="tbody"></tbody></table>
+  <div class="covers" id="covers"></div>
+  <div id="empty" style="display:none">资料库空——用 collect_start / zlib_ingest 采集</div>
+</div>
+<div class="col-handle" id="h-detail" title="拖动调宽 · 双击隐藏"></div>
+<div id="detail"><div class="placeholder">选择一条资料查看详情</div></div>
+
+<div id="reader">
+  <div id="r-bar">
+    <button id="r-back" title="返回列表（Esc）">←</button>
+    <span class="r-title" id="r-title"></span>
+    <button id="r-copy" title="复制 MCP 引用">❝ 引用</button>
+  </div>
+  <iframe id="r-iframe" style="flex:1;border:none;background:#2a2f39"></iframe>
+  <div id="r-foliate"></div>
+  <div id="r-body" class="loading">加载中…</div>
+  <div id="r-pager">
+    <button id="pg-prev">上一页</button>
+    <span class="pg" id="pg-info">1 / 1</span>
+    <button id="pg-next">下一页</button>
+  </div>
+</div>
+
+</body>
+</html>

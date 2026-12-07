@@ -1,7 +1,6 @@
-//! PoC-18/20 Web 书架（微信读书 × Zotero 形）：shelf.html 单页 +
-//! API 面（shelf/search/read/raw）+ foliate-js 阅读器渲染内核
-//! （readest 同款——EPUB/MOBI/FB2/CBZ 真排版；PDF iframe 原生）。
-//! MCP Resources 面的浏览器镜像——同一 entries/S3 数据源。
+//! PoC-18/20/22 Web 书架（微信读书 × Zotero 形）：前端独立工程
+//! （web/ Vite 构建 → assets/web 产物）+ API 面 + foliate-js
+//! 阅读器内核。MCP Resources 面的浏览器镜像——同一 entries 数据源。
 
 use axum::response::Response;
 use loco_rs::prelude::*;
@@ -9,20 +8,41 @@ use serde::Deserialize;
 
 static FOLIATE_ASSETS: include_dir::Dir<'_> =
     include_dir!("$CARGO_MANIFEST_DIR/assets/foliate-js");
-static VENDOR_ASSETS: include_dir::Dir<'_> =
-    include_dir!("$CARGO_MANIFEST_DIR/assets/vendor");
+static WEB_ASSETS: include_dir::Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/web");
 
-/// 书架页（编译期内嵌单文件——无静态目录依赖）。
-/// no-cache：HTML 内嵌 JS/CSS 随镜像更新，缓存会锁死旧版 UI
-/// （多轮 UI 修复用户端仍见旧乱的根因之一）。
+fn web_ct(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or("") {
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "html" => "text/html; charset=utf-8",
+        "json" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    }
+}
+
+/// 书架页（web/ Vite 产物的 index.html）。
+/// no-cache：无版本指纹的入口页，缓存会锁死旧版 UI。
 async fn shelf_page() -> Result<Response> {
-    let html = include_str!("../../assets/shelf.html");
+    let Some(file) = WEB_ASSETS.get_file("index.html") else {
+        return Err(Error::NotFound);
+    };
     axum::http::Response::builder()
         .status(axum::http::StatusCode::OK)
         .header("content-type", "text/html; charset=utf-8")
         .header("cache-control", "no-cache")
-        .body(axum::body::Body::from(html))
+        .body(axum::body::Body::from(file.contents()))
         .map_err(|e| Error::BadRequest(e.to_string()))
+}
+
+/// Vite 产物资产（/assets/…——指纹文件名，可长缓存）。
+async fn web_asset(axum::extract::Path(path): axum::extract::Path<String>) -> Result<Response> {
+    let Some(file) = WEB_ASSETS.get_file(&path) else {
+        return Err(Error::NotFound);
+    };
+    bytes_response(file.contents(), web_ct(&path))
 }
 
 /// foliate-js 静态资产（include_dir 内嵌——E:/epub 阅读器渲染内核
@@ -41,19 +61,6 @@ async fn foliate_asset(
         "svg" => "image/svg+xml",
         "png" => "image/png",
         "woff2" => "font/woff2",
-        _ => "application/octet-stream",
-    };
-    bytes_response(file.contents(), ct)
-}
-
-/// 第三方静态资产（marked 等——与 foliate-js 同 include_dir 形）。
-async fn vendor_asset(axum::extract::Path(path): axum::extract::Path<String>) -> Result<Response> {
-    let Some(file) = VENDOR_ASSETS.get_file(&path) else {
-        return Err(Error::NotFound);
-    };
-    let ct = match path.rsplit('.').next().unwrap_or("") {
-        "js" | "mjs" => "application/javascript; charset=utf-8",
-        "css" => "text/css; charset=utf-8",
         _ => "application/octet-stream",
     };
     bytes_response(file.contents(), ct)
@@ -279,8 +286,8 @@ fn percent_encoding_shim(s: &str) -> String {
 pub fn routes() -> Routes {
     Routes::new()
         .add("/", get(shelf_page))
+        .add("/assets/{*path}", get(web_asset))
         .add("/foliate/{*path}", get(foliate_asset))
-        .add("/vendor/{*path}", get(vendor_asset))
         .add("/api/shelf", get(shelf_json))
         .add("/api/search", post(search_json))
         .add("/api/read/{*filename}", get(read_doc))
