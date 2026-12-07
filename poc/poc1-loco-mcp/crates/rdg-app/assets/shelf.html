@@ -264,7 +264,7 @@
   #reader[data-mode="text"] #r-body { display: block; }
   #reader[data-mode="text"] #r-pager { display: flex; }
   #reader[data-mode="pdf"] #r-iframe { display: block; }
-  #reader[data-mode="foliate"] #r-foliate { display: block; }
+  #reader[data-mode="foliate"] #r-foliate { display: flex; flex: 1; min-height: 0; }
   #reader:not([data-mode]) #r-body { display: block; }
   #r-bar {
     display: flex; align-items: center; gap: 10px; padding: 10px 24px;
@@ -395,7 +395,7 @@
     <button id="r-copy" title="复制 MCP 引用">❝ 引用</button>
   </div>
   <iframe id="r-iframe" style="flex:1;border:none;background:#2a2f39"></iframe>
-  <div id="r-foliate" style="flex:1;overflow:hidden"></div>
+  <div id="r-foliate"></div>
   <div id="r-body" class="loading">加载中…</div>
   <div id="r-pager">
     <button id="pg-prev">上一页</button>
