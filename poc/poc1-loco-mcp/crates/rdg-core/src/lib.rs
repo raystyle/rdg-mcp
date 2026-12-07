@@ -3,6 +3,7 @@
 //! 分块管线已落位；PoC-6 真嵌入与 reader 家族在此物化。
 
 pub mod collect;
+pub mod cover;
 pub mod extract;
 pub mod fetch;
 pub mod ocr;

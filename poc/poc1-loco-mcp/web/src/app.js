@@ -48,6 +48,10 @@ const firstC = b => creators(b).split(',')[0] || '';
 async function load() {
   const d = await (await fetch('/api/shelf')).json();
   books = d.books || [];
+  // 封面可用面（PoC-23）：后端标记 has_cover 的走真封面，
+  // 其余回落生成型（CSS 书形排版）
+  for (const b of books)
+    b._coverUrl = b.has_cover ? `/api/cover/${encodeURIComponent(b.filename)}` : null;
   $('stats').innerHTML = `<b>${books.length}</b> 条 · <b>${d.index_chunks ?? '—'}</b> 段`;
   const cnt = k => k==='all' ? books.length : books.filter(b=>b.kind===k).length;
   for (const k of ['all','pdf','ebook','text','html'])
@@ -183,10 +187,24 @@ function render() {
     const el = document.createElement('div');
     el.className = 'book';
     const t = disp(b);
+    // 生成型封面：书脊底色 + 标题竖排排版（全量生效，真封面图
+    // 后端提取面挂账——PDF 渲染器/EPUB cover 解包）
+    const pal = PAL[h(b.filename) % PAL.length];
+    const author = firstC(b);
+    const year = b.pub_date || '';
     el.innerHTML = `
-      <div class="cover" style="background:${PAL[h(b.filename)%PAL.length]}">${[...t][0]?.toUpperCase()||'📖'}</div>
+      <div class="cover gen" style="--pal:${pal}">
+        ${b._coverUrl
+          ? `<img class="cover-img" src="${b._coverUrl}" alt="">`
+          : `<div class="spine"></div>
+             <div class="cover-inner">
+               <div class="ct">${esc(t)}</div>
+               <div class="ca">${esc(author)}${author && year ? ' · ' : ''}${esc(year)}</div>
+             </div>
+             <div class="cb">${KIND_LABEL[b.kind] || b.kind}</div>`}
+      </div>
       <div class="t">${esc(t)}</div>
-      <div class="m">${firstC(b) ? esc(firstC(b)) + ' · ' : ''}${b.chunks} 段</div>`;
+      <div class="m">${author ? esc(author) + ' · ' : ''}${b.chunks} 段</div>`;
     el.onclick = () => select(b, null);
     cv.appendChild(el);
   }

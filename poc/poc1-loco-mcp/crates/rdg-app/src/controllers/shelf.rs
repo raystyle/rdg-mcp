@@ -104,6 +104,8 @@ async fn shelf_json(State(ctx): State<AppContext>) -> Result<Response> {
     let books: Vec<serde_json::Value> = entries
         .iter()
         .map(|e| {
+            // 封面可用面：EPUB（内嵌 cover 解包）；PDF 首页渲染挂账
+            let has_cover = e.filename.to_ascii_lowercase().ends_with(".epub");
             serde_json::json!({
                 "id": e.id,
                 "filename": e.filename,
@@ -119,6 +121,7 @@ async fn shelf_json(State(ctx): State<AppContext>) -> Result<Response> {
                 "chunks": e.chunks,
                 "embedded": e.embedded,
                 "created_at": e.created_at,
+                "has_cover": has_cover,
             })
         })
         .collect();
@@ -214,6 +217,27 @@ fn format_response_with(
         .map_err(|e| Error::BadRequest(e.to_string()))
 }
 
+/// 封面图（PoC-23）：EPUB 内嵌 cover 解包直出；非 EPUB/无封面
+/// 404（前端回落生成型封面）。
+async fn cover_image(
+    State(ctx): State<AppContext>,
+    Path(filename): Path<String>,
+) -> Result<Response> {
+    let filename_dec = percent_encoding_shim(&filename);
+    if !filename_dec.to_ascii_lowercase().ends_with(".epub") {
+        return Err(Error::NotFound);
+    }
+    let key = format!("ingest/{filename_dec}");
+    let bytes: Vec<u8> = ctx
+        .storage
+        .download(std::path::Path::new(&key))
+        .await
+        .map_err(|e| Error::BadRequest(format!("read {key}: {e}")))?;
+    let (data, ct) = rdg_core::cover::epub_cover(&bytes)
+        .map_err(|e| Error::NotFound)?; // 无封面判据如实 404
+    format_response_with(data, &[("content-type", ct)])
+}
+
 /// 读单文：文本类直读留档；二进制（pdf/epub/office）走提取面
 /// （与 ingest 同引擎——读到的是提取文本而非原字节）。
 /// 进程内缓存（OnceLock RwLock LRU 形——上限 32 篇，命中免 S3 往返
@@ -294,4 +318,5 @@ pub fn routes() -> Routes {
         .add("/api/search", post(search_json))
         .add("/api/read/{*filename}", get(read_doc))
         .add("/api/raw/{*filename}", get(read_raw))
+        .add("/api/cover/{*filename}", get(cover_image))
 }
