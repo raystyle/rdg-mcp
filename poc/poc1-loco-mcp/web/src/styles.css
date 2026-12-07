@@ -311,6 +311,22 @@
   body.reading #reader { display: flex; }
   /* 三分派互斥（data-mode 控制——文本态下 foliate/iframe 不占位） */
   #r-body, #r-pager, #r-iframe, #r-foliate { display: none; }
+  /* foliate 骨架：TOC 侧栏（可收起）+ 主视图 */
+  #r-foliate .r-toc {
+    width: 0; flex: none; overflow-y: auto; overflow-x: hidden;
+    background: var(--panel); border-right: 1px solid var(--border);
+    transition: width .18s; font-size: 12.5px;
+  }
+  #r-foliate .r-toc.open { width: 220px; }
+  #r-foliate .r-toc ol { list-style: none; padding: 8px 0; margin: 0; }
+  #r-foliate .r-toc a, #r-foliate .r-toc span {
+    display: block; padding: 5px 10px 5px 14px; color: var(--dim);
+    text-decoration: none; line-height: 1.4; cursor: pointer;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  #r-foliate .r-toc a:hover, #r-foliate .r-toc span:hover { color: var(--text); background: var(--fill-secondary); }
+  #r-foliate .r-toc .r-empty { padding: 24px 14px; color: var(--faint); font-style: italic; }
+  #r-foliate .r-main { flex: 1; min-width: 0; display: flex; }
   #reader[data-mode="text"] #r-body { display: block; }
   #reader[data-mode="text"] #r-pager { display: flex; }
   #reader[data-mode="pdf"] #r-iframe { display: block; }

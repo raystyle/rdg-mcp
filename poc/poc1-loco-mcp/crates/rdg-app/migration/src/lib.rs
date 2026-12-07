@@ -7,6 +7,7 @@ mod m20260101_000003_collect_jobs;
 mod m20260101_000004_entries_title;
 mod m20260101_000005_entries_meta;
 mod m20260101_000006_organize;
+mod m20260101_000007_reading;
 
 pub struct Migrator;
 
@@ -20,6 +21,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260101_000004_entries_title::Migration),
             Box::new(m20260101_000005_entries_meta::Migration),
             Box::new(m20260101_000006_organize::Migration),
+            Box::new(m20260101_000007_reading::Migration),
             // inject-above (do not remove this comment)
         ]
     }

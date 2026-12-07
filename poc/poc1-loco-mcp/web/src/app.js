@@ -440,21 +440,49 @@ async function openReader(b) {
     const host = $('r-foliate');
     host.innerHTML = '<div style="color:var(--dim);font-style:italic;padding:40px">加载中…</div>';
     try {
+      const { createTOCView } = await import(/* @vite-ignore */ '/foliate/ui/tree.js');
       await import(/* @vite-ignore */ '/foliate/view.js');
+      // 阅读器骨架：TOC 侧栏 + foliate 视图
+      host.innerHTML = `
+        <div class="r-toc" id="r-toc"></div>
+        <div class="r-main" id="r-main"></div>`;
       foliateView = document.createElement('foliate-view');
       foliateView.style.flex = '1';
       foliateView.style.minHeight = '0';
-      host.appendChild(foliateView);
+      $('r-main').appendChild(foliateView);
       await foliateView.open(`/api/raw/${encodeURIComponent(b.filename)}`);
-      // open 只挂 renderer；初始渲染须显式 init（readest 调用形：
-      // open → init → goToTextStart/next）
-      await foliateView.init({ showTextStart: true });
-      const tip = host.querySelector('div');
+      // 位置记忆：有锚点恢复，无锚点从正文起（open → init 判例）
+      await foliateView.init({ lastLocation: b.last_location || undefined, showTextStart: !b.last_location });
+      const tip = host.querySelector('div[style*="italic"]');
       if (tip) tip.remove();
-      $('pg-info').textContent = '0%';
+      // TOC 侧栏（vendored foliate ui/tree.js——ARIA 树形 + goTo 跳章）
+      const tocHost = $('r-toc');
+      if (foliateView.book?.toc?.length) {
+        const tocView = createTOCView(foliateView.book.toc, href => {
+          foliateView.goTo(href).then(() => tocHost.classList.remove('open'));
+        });
+        tocHost.replaceChildren(tocView);
+      } else {
+        tocHost.textContent = '（无目录）';
+      }
+      if (!$('r-toc-btn'))
+        $('r-bar').insertAdjacentHTML('beforeend',
+          '<button id="r-toc-btn" title="目录">☰</button>');
+      $('r-toc-btn').onclick = () => tocHost.classList.toggle('open');
+      // 位置记忆：relocate 防抖存 CFI
+      let locTimer = null;
       foliateView.addEventListener('relocate', e => {
-        const { section, size } = e.detail || {};
+        const { section, size, cfi } = e.detail || {};
         if (size) $('pg-info').textContent = `${Math.round(section.current / size * 100)}%`;
+        if (cfi && b.id) {
+          clearTimeout(locTimer);
+          locTimer = setTimeout(() => {
+            fetch(`/api/entries/${b.id}/location`, {
+              method: 'PUT', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ location: cfi }),
+            }).catch(() => {});
+          }, 800);
+        }
       });
     } catch (err) {
       host.innerHTML = `<div style="color:var(--dim);padding:40px">渲染失败：${esc(String(err))}</div>`;

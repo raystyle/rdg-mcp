@@ -121,6 +121,7 @@ async fn shelf_json(State(ctx): State<AppContext>) -> Result<Response> {
                 "chunks": e.chunks,
                 "embedded": e.embedded,
                 "created_at": e.created_at,
+                "last_location": e.last_location,
                 "has_cover": has_cover,
             })
         })

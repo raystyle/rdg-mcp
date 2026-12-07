@@ -26,6 +26,8 @@ pub struct Model {
     pub chunks: i32,
     pub kind: String,
     pub embedded: bool,
+    /// 阅读位置（PoC-24：foliate lastLocation CFI——续读锚点）。
+    pub last_location: Option<String>,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
 }

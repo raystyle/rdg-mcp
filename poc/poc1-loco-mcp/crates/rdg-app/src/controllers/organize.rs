@@ -340,6 +340,37 @@ async fn entry_organize(State(ctx): State<AppContext>, Path(id): Path<i32>) -> R
     }))
 }
 
+#[derive(Deserialize)]
+struct LocationBody {
+    /// foliate lastLocation（CFI / href——空串清位）。
+    location: String,
+}
+
+/// PUT /api/entries/{id}/location：存续读锚点（PoC-24 位置记忆）。
+async fn put_location(
+    State(ctx): State<AppContext>,
+    Path(id): Path<i32>,
+    Json(b): Json<LocationBody>,
+) -> Result<Response> {
+    use crate::models::entries::{ActiveModel, Entity};
+    let existing = <Entity as EntityTrait>::find_by_id(id)
+        .one(&ctx.db)
+        .await
+        .map_err(|e| Error::Message(e.to_string()))?
+        .ok_or_else(|| Error::NotFound)?;
+    let mut am: ActiveModel = existing.into();
+    am.last_location = sea_orm::Set(if b.location.is_empty() {
+        None
+    } else {
+        Some(b.location)
+    });
+    am.updated_at = sea_orm::Set(chrono::Utc::now().into());
+    am.update(&ctx.db)
+        .await
+        .map_err(|e| Error::Message(e.to_string()))?;
+    format::json(serde_json::json!({ "ok": true }))
+}
+
 pub fn routes() -> Routes {
     Routes::new()
         .add("/api/organize", get(organize_json))
@@ -348,4 +379,5 @@ pub fn routes() -> Routes {
         .add("/api/collections/{id}", delete(delete_collection))
         .add("/api/entries/{id}/organize", post(organize_entry))
         .add("/api/entries/{id}/organize", get(entry_organize))
+        .add("/api/entries/{id}/location", put(put_location))
 }
