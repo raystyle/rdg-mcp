@@ -36,7 +36,7 @@
   body {
     font-family: -apple-system, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
     background: var(--bg); color: var(--text); overflow: hidden;
-    display: grid; grid-template-rows: 48px 1fr;
+    display: grid; grid-template-rows: 48px minmax(0, 1fr);
     --col-left: 240px; --col-detail: 340px;
     grid-template-columns: var(--col-left) 5px 1fr 5px var(--col-detail);
     grid-template-areas: "top top top top top" "left h1 list h2 detail";
