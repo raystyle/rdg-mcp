@@ -356,6 +356,7 @@
   .anno-bar .anno-x:hover { color: var(--text); background: var(--fill-quaternary); }
   #reader[data-mode="text"] #r-body { display: block; }
   #reader[data-mode="text"] #r-pager { display: flex; }
+  #reader[data-mode="foliate"] #r-pager { display: flex; }
   #reader[data-mode="pdf"] #r-iframe { display: block; }
   #reader[data-mode="foliate"] #r-foliate { display: flex; flex: 1; min-height: 0; }
   #reader:not([data-mode]) #r-body { display: block; }

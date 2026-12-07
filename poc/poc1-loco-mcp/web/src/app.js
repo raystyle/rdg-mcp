@@ -642,8 +642,15 @@ function updPager() {
   $('pg-prev').disabled = rPage <= 0;
   $('pg-next').disabled = rPage >= rPages.length - 1;
 }
-$('pg-prev').onclick = () => { if (rPage>0) { rPage--; renderPage(); updPager(); } };
-$('pg-next').onclick = () => { if (rPage<rPages.length-1) { rPage++; renderPage(); updPager(); } };
+$('pg-prev').onclick = () => {
+  // foliate 态：renderer 翻页；文本态：字符分页
+  if (foliateView?.renderer) { foliateView.renderer.prev(); return; }
+  if (rPage>0) { rPage--; renderPage(); updPager(); }
+};
+$('pg-next').onclick = () => {
+  if (foliateView?.renderer) { foliateView.renderer.next(); return; }
+  if (rPage<rPages.length-1) { rPage++; renderPage(); updPager(); }
+};
 $('r-back').onclick = exitReader;
 $('r-copy').onclick = () => navigator.clipboard?.writeText(`@rdg://doc/${sel?.filename||''}`);
 document.addEventListener('keydown', e => {
