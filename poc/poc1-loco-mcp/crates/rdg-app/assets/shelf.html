@@ -540,6 +540,7 @@ function setView(v) {
   document.body.classList.toggle('cover', v === 'cover');
   $('vt-cover').classList.toggle('on', v === 'cover');
   $('vt-list').classList.toggle('on', v !== 'cover');
+  $('list').scrollTop = 0; // 视图切换回顶（前态滚动残留显空白/错位）
 }
 
 /* 顶栏检索 */
