@@ -657,7 +657,8 @@ async function openReader(b) {
     try {
       await import('/foliate/view.js');
       foliateView = document.createElement('foliate-view');
-      foliateView.style.height = '100%';
+      foliateView.style.flex = '1';
+      foliateView.style.minHeight = '0';
       host.appendChild(foliateView);
       await foliateView.open(`/api/raw/${encodeURIComponent(b.filename)}`);
       // open 完成：清加载提示（挂在前面的占位会把 100% 高的
