@@ -1,8 +1,9 @@
-//! OTLP 遥测（PoC-9）：OpenObserve rdg_telemetry org，logs + traces。
+//! OTLP 遥测（PoC-9）：OpenObserve rdg_telemetry org，logs + traces
+//! + metrics（PoC-29）。
 //!
 //! env 驱动（grant-openobserve.yaml 的 usage 形）：
 //! - `OTEL_EXPORTER_OTLP_ENDPOINT`（如 http://lan-linux:5080/api/rdg_telemetry）
-//!   存在 → 组装 OTLP exporter（endpoint 自动拼 /v1/logs、/v1/traces）
+//!   存在 → 组装 OTLP exporter（endpoint 自动拼 /v1/logs、/v1/traces、/v1/metrics）
 //! - `OTEL_EXPORTER_OTLP_HEADERS`（Authorization=Basic …）随请求带上
 //! - `OTEL_SERVICE_NAME` 缺省 rdg-mcp
 //!
@@ -10,6 +11,8 @@
 //! ——stdout 层复用 Loco `init_layer`/`init_env_filter`（行为不变），
 //! 叠加 `OpenTelemetryTracingBridge`（既有 tracing::info!/warn! 零改动收割）。
 //! traces 面由调用点 `telemetry::tool_span` 手包 span（MCP 工具名 = span 名）。
+//! metrics 面：全局 counter/histogram（工具调用数 + 时延毫秒——
+//! mcp.rs 的 ToolSpan start/drop 埋点，遥测未启用时 Noop meter 零开销）。
 
 use std::sync::OnceLock;
 
@@ -17,7 +20,8 @@ use loco_rs::app::{AppContext, Hooks};
 use opentelemetry::global;
 use opentelemetry::KeyValue;
 use opentelemetry_sdk::{
-    logs::SdkLoggerProvider, trace::SdkTracerProvider, Resource,
+    logs::SdkLoggerProvider, metrics::SdkMeterProvider, trace::SdkTracerProvider,
+    Resource,
 };
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -26,6 +30,13 @@ use tracing_subscriber::{EnvFilter, Layer as _, Registry};
 /// 关停时 flush 用（init 与 shutdown 两处取）。
 static LOGGER_PROVIDER: OnceLock<SdkLoggerProvider> = OnceLock::new();
 static TRACER_PROVIDER: OnceLock<SdkTracerProvider> = OnceLock::new();
+static METER_PROVIDER: OnceLock<SdkMeterProvider> = OnceLock::new();
+
+/// 工具调用计数（mcp.tools.calls，attr tool = 工具名）。
+static TOOL_CALLS: OnceLock<opentelemetry::metrics::Counter<u64>> = OnceLock::new();
+/// 工具时延直方图（mcp.tools.duration_ms，毫秒）。
+static TOOL_DURATION: OnceLock<opentelemetry::metrics::Histogram<f64>> =
+    OnceLock::new();
 
 fn service_name() -> String {
     std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "rdg-mcp".to_string())
@@ -116,6 +127,31 @@ pub fn init<H: Hooks>(ctx: &AppContext) -> loco_rs::Result<()> {
     global::set_tracer_provider(tracer_provider.clone());
     let _ = TRACER_PROVIDER.set(tracer_provider);
 
+    // metrics（PoC-29）：PeriodicReader 60s 批量导出——工具调用频次/时延
+    let metric_exporter = opentelemetry_otlp::MetricExporter::builder()
+        .with_http()
+        .with_protocol(opentelemetry_otlp::Protocol::HttpBinary)
+        .build()
+        .map_err(|e| loco_rs::Error::string(&format!("otlp metric exporter: {e}")))?;
+    let meter_provider = SdkMeterProvider::builder()
+        .with_resource(resource())
+        .with_reader(
+            opentelemetry_sdk::metrics::PeriodicReader::builder(metric_exporter)
+                .with_interval(std::time::Duration::from_secs(60))
+                .build(),
+        )
+        .build();
+    global::set_meter_provider(meter_provider.clone());
+    let _ = METER_PROVIDER.set(meter_provider);
+    let meter = global::meter("rdg-mcp/mcp");
+    let _ = TOOL_CALLS.set(meter.u64_counter("mcp.tools.calls").build());
+    let _ = TOOL_DURATION.set(
+        meter
+            .f64_histogram("mcp.tools.duration_ms")
+            .with_unit("ms")
+            .build(),
+    );
+
     let stdout = loco_rs::logger::init_layer(std::io::stdout, format, true);
     let filter = loco_rs::logger::init_env_filter::<H>(override_filter.as_ref(), level);
 
@@ -124,9 +160,23 @@ pub fn init<H: Hooks>(ctx: &AppContext) -> loco_rs::Result<()> {
 
     tracing::info!(
         service = service_name(),
-        "otlp telemetry enabled (logs + traces)"
+        "otlp telemetry enabled (logs + traces + metrics)"
     );
     Ok(())
+}
+
+/// 埋点面（mcp.rs ToolSpan 用）：调用计数 +1。
+pub fn metrics_tool_call(tool: &'static str) {
+    if let Some(c) = TOOL_CALLS.get() {
+        c.add(1, &[KeyValue::new("tool", tool)]);
+    }
+}
+
+/// 埋点面：工具时延（毫秒）。
+pub fn metrics_tool_duration(tool: &'static str, ms: f64) {
+    if let Some(h) = TOOL_DURATION.get() {
+        h.record(ms, &[KeyValue::new("tool", tool)]);
+    }
 }
 
 /// 进程退出前 flush（Hooks::on_shutdown 调用）。
@@ -137,6 +187,9 @@ pub fn shutdown() {
         let _ = p.shutdown_with_timeout(Duration::from_secs(5));
     }
     if let Some(p) = TRACER_PROVIDER.get() {
+        let _ = p.shutdown_with_timeout(Duration::from_secs(5));
+    }
+    if let Some(p) = METER_PROVIDER.get() {
         let _ = p.shutdown_with_timeout(Duration::from_secs(5));
     }
 }

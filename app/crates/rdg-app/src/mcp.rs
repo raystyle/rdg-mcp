@@ -25,23 +25,27 @@ pub struct McpServer {
     tasks: std::sync::Arc<rmcp::task_manager::TaskManager>,
 }
 
-/// 工具调用 span 守卫（PoC-9 traces 面）：遥测未启用时全局 tracer 是
-/// Noop（`set_tracer_provider` 未调），BoxedSpan 天然零开销——无需分支。
+/// 工具调用 span 守卫（PoC-9 traces + PoC-29 metrics）：遥测未启用时
+/// 全局 tracer/meter 是 Noop（provider 未设），零开销——无需分支。
 /// 一次调用一个 span——工具名 = span 名 + mcp.tool 属性；
-/// Drop 时自动 end（异步路径不漏）；错误面用 `mark_error` 显式记。
+/// Drop 时自动 end（异步路径不漏）+ metrics 时延上报；错误面
+/// `mark_error` 显式记。
 struct ToolSpan {
     span: opentelemetry::global::BoxedSpan,
+    tool: &'static str,
+    started_at: std::time::Instant,
 }
 
 impl ToolSpan {
     fn start(tool: &'static str) -> Self {
+        crate::telemetry::metrics_tool_call(tool);
         let tracer = opentelemetry::global::tracer("rdg-mcp/mcp");
         let span = tracer
             .span_builder(tool)
             .with_kind(opentelemetry::trace::SpanKind::Internal)
             .with_attributes([KeyValue::new("mcp.tool", tool)])
             .start(&tracer);
-        Self { span }
+        Self { span, tool, started_at: std::time::Instant::now() }
     }
 
     fn mark_error(&mut self, msg: &str) {
@@ -52,6 +56,10 @@ impl ToolSpan {
 impl Drop for ToolSpan {
     fn drop(&mut self) {
         self.span.end();
+        crate::telemetry::metrics_tool_duration(
+            self.tool,
+            self.started_at.elapsed().as_secs_f64() * 1000.0,
+        );
     }
 }
 
