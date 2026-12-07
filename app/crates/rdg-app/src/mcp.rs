@@ -430,8 +430,10 @@ impl McpServer {
         }
     }
 
-    /// 混合检索：auto/keyword/vector/hybrid 四模式（lancedb S3）。
-    #[tool(description = "Search ingested text chunks. Modes: keyword (FTS exact), vector (semantic cosine), hybrid (RRF fused, default via auto). Returns hits with id/text/score.")]
+    /// 混合检索：auto/keyword/vector/hybrid 四模式（lancedb S3）+
+    /// 查询语法（PoC-27）：AND/OR/NOT、file:<name>/ext:<pdf> 字段限定、
+    /// "短语"、括号分组——纯单词照旧。
+    #[tool(description = "Search ingested text chunks. Modes: keyword (FTS exact), vector (semantic cosine), hybrid (RRF fused, default via auto). Query syntax: AND/OR/NOT boolean (implicit AND), field filters file:<name> (filename prefix) and ext:<pdf|epub|md...>, quoted \"exact phrase\", parens grouping. Example: 'buffer overflow AND file:rust NOT heap'. Plain words work unchanged. Returns hits with id/text/score.")]
     async fn search_content(
         &self,
         Parameters(args): Parameters<SearchArgs>,
@@ -440,18 +442,27 @@ impl McpServer {
         let top_k = args.top_k.unwrap_or(10);
         let mode = args.mode.as_deref().unwrap_or("auto");
         let query = &args.query;
-        let embedding = rdg_core::search::embedder::Embedder::from_env().embed_query(query);
-        let search_mode = match mode {
-            "keyword" => Some(rdg_core::search::SearchMode::Keyword),
-            "vector" => Some(rdg_core::search::SearchMode::Vector),
-            _ => None, // auto 与 hybrid 同路（两路融合）
-        };
+        let pq = rdg_core::search::query::parse_query(query);
+        let embedding =
+            rdg_core::search::embedder::Embedder::from_env().embed_query(&pq.free_text);
+        let sql_filter = rdg_core::search::query::sql_filter(&pq);
         let result = match self.engine() {
             Some(engine) => {
                 let table = engine.table.clone();
-                let r = match search_mode {
-                    Some(m) => lance_engine::search(&table, m, query, &embedding, top_k).await,
-                    None => lance_engine::search_hybrid(&table, query, &embedding, top_k).await,
+                let r = match mode {
+                    "keyword" => lance_engine::search_parsed(&table, &pq, top_k).await,
+                    "vector" => {
+                        lance_engine::search_vector_filtered(
+                            &table,
+                            &embedding,
+                            &sql_filter,
+                            top_k,
+                        )
+                        .await
+                    }
+                    _ => {
+                        lance_engine::search_hybrid_parsed(&table, &pq, &embedding, top_k).await
+                    }
                 };
                 Some(r)
             }

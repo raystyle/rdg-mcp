@@ -8,6 +8,7 @@
 pub mod embedder;
 pub mod engine;
 pub mod lance;
+pub mod query;
 pub mod sqlite;
 
 pub use lance as lance_engine;

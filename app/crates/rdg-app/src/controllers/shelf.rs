@@ -143,17 +143,30 @@ async fn search_json(
         return format::json(serde_json::json!({"count": 0, "hits": []}));
     };
     let top_k = p.top_k.unwrap_or(10).min(50);
-    let embedding = rdg_core::search::embedder::Embedder::from_env().embed_query(&p.query);
+    let pq = rdg_core::search::query::parse_query(&p.query);
+    let embedding = rdg_core::search::embedder::Embedder::from_env().embed_query(&pq.free_text);
+    let sql_filter = rdg_core::search::query::sql_filter(&pq);
     let hits = match p.mode.as_deref() {
         Some("keyword") => {
-            rdg_core::search::lance::search_keyword(&engine.table, &p.query, top_k).await
+            rdg_core::search::lance::search_parsed(&engine.table, &pq, top_k).await
         }
         Some("vector") => {
-            rdg_core::search::lance::search_vector(&engine.table, &embedding, top_k).await
+            rdg_core::search::lance::search_vector_filtered(
+                &engine.table,
+                &embedding,
+                &sql_filter,
+                top_k,
+            )
+            .await
         }
         _ => {
-            rdg_core::search::lance::search_hybrid(&engine.table, &p.query, &embedding, top_k)
-                .await
+            rdg_core::search::lance::search_hybrid_parsed(
+                &engine.table,
+                &pq,
+                &embedding,
+                top_k,
+            )
+            .await
         }
     }
     .unwrap_or_default();

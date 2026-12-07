@@ -242,16 +242,144 @@ async fn collect_hits(stream: lancedb::arrow::SendableRecordBatchStream, matched
     Ok(hits)
 }
 
-/// 关键字检索（FTS）。
+/// 关键字检索（FTS + 布尔/字段组合——PoC-27 高级检索）。
+/// 单词查询直通 FTS；布尔/字段查询走多路 FTS + 客户端集合运算。
 pub async fn search_keyword(
     table: &LanceTable,
     query: &str,
     top_k: usize,
 ) -> Result<Vec<SearchHit>, String> {
+    search_parsed(table, &crate::search::query::parse_query(query), top_k).await
+}
+
+/// 解析态检索入口（mcp/shelf 先 parse_query 再入——嵌入向量按
+/// free_text 算，本函数不做嵌入）。
+pub async fn search_parsed(
+    table: &LanceTable,
+    pq: &crate::search::query::ParsedQuery,
+    top_k: usize,
+) -> Result<Vec<SearchHit>, String> {
+    use crate::search::query::BoolNode;
+    let sql = crate::search::query::sql_filter(pq);
+    // 无布尔词项（纯 field: 过滤）：全表扫 SQL 谓词
+    let Some(filter) = &pq.filter else {
+        if let Some(sql) = sql {
+            let stream = table
+                .query()
+                .only_if(sql)
+                .limit(top_k)
+                .execute()
+                .await
+                .map_err(|e| format!("lance field-only query: {e}"))?;
+            return collect_hits(stream, "keyword").await;
+        }
+        return Ok(Vec::new());
+    };
+    // 单词/短语直通（快路径——绝大多数查询）
+    if let (BoolNode::Term(t), None) = (filter, &sql) {
+        return fts_single(table, t, top_k).await;
+    }
+    if let (BoolNode::Phrase(p), None) = (filter, &sql) {
+        return fts_single(table, p, top_k).await;
+    }
+    // 布尔组合：叶词各查一路（带 SQL 过滤），客户端按 AST 集合运算
+    let leaves = crate::search::query::leaf_terms(filter);
+    let mut sets: std::collections::HashMap<String, Vec<SearchHit>> =
+        std::collections::HashMap::new();
+    for term in &leaves {
+        let mut hits = fts_filtered(table, term, &sql, top_k.max(50)).await?;
+        // id 去重保序（FTS 与 LIKE 兜底可能双源）
+        let mut seen = std::collections::HashSet::new();
+        hits.retain(|h| seen.insert(h.id.clone()));
+        sets.insert(term.clone(), hits);
+    }
+    let empty = || -> Vec<SearchHit> { Vec::new() };
+    fn eval(
+        node: &crate::search::query::BoolNode,
+        sets: &std::collections::HashMap<String, Vec<SearchHit>>,
+        empty: &dyn Fn() -> Vec<SearchHit>,
+    ) -> Vec<SearchHit> {
+        use crate::search::query::BoolNode;
+        match node {
+            BoolNode::Term(t) | BoolNode::Phrase(t) => {
+                sets.get(t).cloned().unwrap_or_else(|| empty())
+            }
+            BoolNode::And(v) => {
+                let mut acc: Option<Vec<SearchHit>> = None;
+                for c in v {
+                    let cur = eval(c, sets, empty);
+                    acc = Some(match acc {
+                        None => cur,
+                        Some(prev) => prev
+                            .into_iter()
+                            .filter(|h| cur.iter().any(|c| c.id == h.id))
+                            .collect(),
+                    });
+                }
+                acc.unwrap_or_else(|| empty())
+            }
+            BoolNode::Or(v) => {
+                let mut out: Vec<SearchHit> = Vec::new();
+                let mut seen = std::collections::HashSet::new();
+                for c in v {
+                    for h in eval(c, sets, empty) {
+                        if seen.insert(h.id.clone()) {
+                            out.push(h);
+                        }
+                    }
+                }
+                out
+            }
+            BoolNode::Not(c) => {
+                let _ = c; // NOT 在叶集层面无法全表补集——见下方 NOT 处理注记
+                Vec::new()
+            }
+        }
+    }
+    let mut hits = eval(filter, &sets, &empty);
+    // NOT 语义：从结果集中减去 NOT 子树叶词命中（检索域 = 各叶词命中
+    // 并集而非全表——lance 无 negation FTS 面，此为近似语义：结果
+    // 减法已足够「排除噪声」的用户意图）
+    subtract_not(filter, &mut hits, &sets);
+    hits.truncate(top_k);
+    Ok(hits)
+}
+
+/// NOT 子树命中集合减法。
+fn subtract_not(
+    node: &crate::search::query::BoolNode,
+    hits: &mut Vec<SearchHit>,
+    sets: &std::collections::HashMap<String, Vec<SearchHit>>,
+) {
+    use crate::search::query::BoolNode;
+    match node {
+        BoolNode::Not(c) => {
+            let excluded: std::collections::HashSet<String> =
+                crate::search::query::leaf_terms(c)
+                    .iter()
+                    .flat_map(|t| sets.get(t).map(|v| v.iter().map(|h| h.id.clone()).collect::<Vec<_>>()).unwrap_or_default())
+                    .collect();
+            hits.retain(|h| !excluded.contains(&h.id));
+        }
+        BoolNode::And(v) | BoolNode::Or(v) => {
+            for c in v {
+                subtract_not(c, hits, sets);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 单词 FTS（快路径——原 search_keyword 语义全保）。
+async fn fts_single(
+    table: &LanceTable,
+    term: &str,
+    top_k: usize,
+) -> Result<Vec<SearchHit>, String> {
     let fts = async {
         let stream = table
             .query()
-            .full_text_search(FullTextSearchQuery::new(query.to_string()))
+            .full_text_search(FullTextSearchQuery::new(term.to_string()))
             .limit(top_k)
             .execute()
             .await
@@ -264,15 +392,54 @@ pub async fn search_keyword(
         Ok(hits) if !hits.is_empty() => Ok(hits),
         _ => {
             // LIKE 通配转义 + 单引号转义（防 SQL 引号炸裂与注入面）
-            let raw = query.trim().replace('\'', "''");
+            let raw = term.trim().replace('\'', "''");
             let pattern = format!("%{}%", raw.replace('%', r"\%").replace('_', r"\_"));
             let stream = table
                 .query()
-                .only_if(format!("text LIKE '{pattern}' ESCAPE '\'"))
+                .only_if(format!("text LIKE '{pattern}' ESCAPE '\\'"))
                 .limit(top_k)
                 .execute()
                 .await
                 .map_err(|e| format!("lance like query: {e}"))?;
+            collect_hits(stream, "keyword").await
+        }
+    }
+}
+
+/// 带 SQL 过滤的叶词查询（布尔组合用）。
+async fn fts_filtered(
+    table: &LanceTable,
+    term: &str,
+    sql: &Option<String>,
+    top_k: usize,
+) -> Result<Vec<SearchHit>, String> {
+    let fts = async {
+        let q = table.query().full_text_search(FullTextSearchQuery::new(term.to_string()));
+        let q = if let Some(sql) = sql { q.only_if(sql.clone()) } else { q };
+        let stream = q
+            .limit(top_k)
+            .execute()
+            .await
+            .map_err(|e| format!("lance fts filtered query: {e}"))?;
+        collect_hits(stream, "keyword").await
+    }
+    .await;
+    match fts {
+        Ok(hits) if !hits.is_empty() => Ok(hits),
+        _ => {
+            let raw = term.trim().replace('\'', "''");
+            let pattern = format!("%{}%", raw.replace('%', r"\%").replace('_', r"\_"));
+            let cond = match sql {
+                Some(s) => format!("({s}) AND text LIKE '{pattern}' ESCAPE '\\'"),
+                None => format!("text LIKE '{pattern}' ESCAPE '\\'"),
+            };
+            let stream = table
+                .query()
+                .only_if(cond)
+                .limit(top_k)
+                .execute()
+                .await
+                .map_err(|e| format!("lance like filtered query: {e}"))?;
             collect_hits(stream, "keyword").await
         }
     }
@@ -284,10 +451,22 @@ pub async fn search_vector(
     embedding: &[f32],
     top_k: usize,
 ) -> Result<Vec<SearchHit>, String> {
+    search_vector_filtered(table, embedding, &None, top_k).await
+}
+
+/// 向量检索（带 SQL 过滤——file:/ext: 字段限定面）。
+pub async fn search_vector_filtered(
+    table: &LanceTable,
+    embedding: &[f32],
+    sql: &Option<String>,
+    top_k: usize,
+) -> Result<Vec<SearchHit>, String> {
     let column = Float32Array::from(embedding.to_vec());
-    let stream = table
+    let vq = table
         .vector_search(&column as &dyn arrow::array::Array)
-        .map_err(|e| format!("lance vector search: {e}"))?
+        .map_err(|e| format!("lance vector search: {e}"))?;
+    let vq = if let Some(sql) = sql { vq.only_if(sql.clone()) } else { vq };
+    let stream = vq
         .limit(top_k)
         .execute()
         .await
@@ -297,14 +476,26 @@ pub async fn search_vector(
 
 /// 混合：两路分别查 + RRF（lance 0.21 无原生 hybrid execute——
 /// execute_hybrid 在 0.43 线；客户端 RRF 同语义）。
+/// 布尔面：keyword 路走解析组合；vector 路 SQL 过滤 + 嵌入按 free_text。
 pub async fn search_hybrid(
     table: &LanceTable,
     query: &str,
     embedding: &[f32],
     top_k: usize,
 ) -> Result<Vec<SearchHit>, String> {
-    let kw = search_keyword(table, query, top_k.max(10)).await?;
-    let vc = search_vector(table, embedding, top_k.max(10)).await?;
+    let pq = crate::search::query::parse_query(query);
+    search_hybrid_parsed(table, &pq, embedding, top_k).await
+}
+
+/// 解析态混合入口。
+pub async fn search_hybrid_parsed(
+    table: &LanceTable,
+    pq: &crate::search::query::ParsedQuery,
+    embedding: &[f32],
+    top_k: usize,
+) -> Result<Vec<SearchHit>, String> {
+    let kw = search_parsed(table, pq, top_k.max(10)).await?;
+    let vc = search_vector_filtered(table, embedding, &crate::search::query::sql_filter(pq), top_k.max(10)).await?;
     Ok(rrf_merge(kw, vc, top_k))
 }
 
