@@ -39,7 +39,9 @@ async fn shelf_page() -> Result<Response> {
 
 /// Vite 产物资产（/assets/…——指纹文件名，可长缓存）。
 async fn web_asset(axum::extract::Path(path): axum::extract::Path<String>) -> Result<Response> {
-    let Some(file) = WEB_ASSETS.get_file(&path) else {
+    // URL /assets/<file> ↔ 产物树 assets/web/assets/<file>（Vite
+    // 把 bundle 放 outDir/assets/ 子目录）
+    let Some(file) = WEB_ASSETS.get_file(&format!("assets/{path}")) else {
         return Err(Error::NotFound);
     };
     bytes_response(file.contents(), web_ct(&path))
