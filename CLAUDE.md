@@ -29,6 +29,12 @@ cargo loco start            # 起服务（/  /api/ping  /mcp）
 cargo loco doctor           # 诊断
 cargo test                  # 请求级测试
 
+# PoC-22 web 前端（Vite 工程——改 UI 只跑这里，不碰 cargo）
+cd web
+npm install                 # 首次
+npx vite build              # 产物进 crates/rdg-app/assets/web/（随 git 提交）
+npx vite                    # 开发回路：热更新 + /api、/foliate 反代生产
+
 # 治理门禁（harness-plugins 插件面，不自建）
 harness-call lint           # 六面合规
 harness-call graph health   # 结构图
