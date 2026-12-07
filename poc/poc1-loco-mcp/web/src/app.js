@@ -478,13 +478,19 @@ async function openReader(b) {
       foliateView.addEventListener('draw-annotation', ({ detail: { draw, annotation } }) => {
         draw(Overlayer.highlight, { color: ANN_COLORS[annotation.color] || ANN_COLORS.yellow });
       });
-      // 既有标注重绘（open 时拉全量）
+      // 既有标注重绘（open 时拉全量 + 节切换时重放该节——
+      // addAnnotation 对未加载节静默跳过，create-overlay 兜）
       const annRes = await fetch(`/api/entries/${b.id}/annotations`);
+      let savedAnns = [];
       if (annRes.ok) {
-        const { annotations: saved } = await annRes.json();
-        for (const a of saved)
+        savedAnns = (await annRes.json()).annotations || [];
+        for (const a of savedAnns)
           foliateView.addAnnotation({ value: a.cfi, color: a.color });
       }
+      foliateView.addEventListener('create-overlay', () => {
+        for (const a of savedAnns)
+          foliateView.addAnnotation({ value: a.cfi, color: a.color });
+      });
       // 标注弹层（顶栏下浮条——v1 不做选区贴位）
       let annBar = null;
       const hideAnnBar = () => { if (annBar) { annBar.remove(); annBar = null; } };
