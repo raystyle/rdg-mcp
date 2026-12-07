@@ -661,8 +661,9 @@ async function openReader(b) {
       foliateView.style.minHeight = '0';
       host.appendChild(foliateView);
       await foliateView.open(`/api/raw/${encodeURIComponent(b.filename)}`);
-      // open 完成：清加载提示（挂在前面的占位会把 100% 高的
-      // foliate-view 顶出可视区——加载不动即此）
+      // open 只挂 renderer；初始渲染须显式 init（readest 调用形：
+      // open → init → goToTextStart/next）
+      await foliateView.init({ showTextStart: true });
       const tip = host.querySelector('div');
       if (tip) tip.remove();
       $('pg-info').textContent = '0%';
