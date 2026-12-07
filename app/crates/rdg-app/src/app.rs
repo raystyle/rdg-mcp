@@ -84,6 +84,7 @@ impl Hooks for App {
             .add_route(controllers::auth::routes())
             .add_route(controllers::organize::routes())
             .add_route(controllers::annotations::routes())
+            .add_route(controllers::entries_api::routes())
             .add_route(controllers::ping::routes())
             .add_route(controllers::storage::routes())
             .add_route(controllers::upload::routes())

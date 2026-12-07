@@ -10,6 +10,11 @@ let curCollection = null;          // 选中收藏夹 id（null=全部）
 let activeTags = new Set();        // 标签选择器激活集（OR 过滤）
 let entryTags = {};                // entry_id → [tag names]（过滤用）
 let sortKey = null, sortDir = 'desc';
+/* ===== P2 列表编辑面（PoC-26）===== */
+let multiSel = new Set();          // 多选集（entry id）
+let lastClickId = null;            // shift 范围锚
+let editingCell = null;            // 行内编辑态 { id, field, input }
+let viewRows = [];                 // 当前渲染行（键盘导航/shift 范围用）
 const sortVal = (b, k) => {
   if (k === 'title') return (disp(b) || '').toLowerCase();
   if (k === 'creator') return (firstC(b) || '').toLowerCase();
@@ -165,23 +170,56 @@ function render() {
       const cmp = av < bv ? -1 : av > bv ? 1 : 0;
       return sortDir === 'asc' ? cmp : -cmp;
     });
+  viewRows = rows;
   $('empty').style.display = rows.length ? 'none':'block';
   const tb = $('tbody'); tb.innerHTML = '';
   for (const b of rows) {
     const tr = document.createElement('tr');
     tr.dataset.key = b.filename;
+    tr.dataset.eid = b.id;
+    if (multiSel.has(b.id)) tr.classList.add('multi');
     tr.innerHTML = `
-      <td class="title">${esc(disp(b))}</td>
-      <td class="dim">${esc(firstC(b))}</td>
-      <td class="dim">${esc(b.pub_date||'')}</td>
+      <td class="title" data-field="title" data-eid="${b.id}">${esc(disp(b))}</td>
+      <td class="dim" data-field="creator" data-eid="${b.id}">${esc(firstC(b))}</td>
+      <td class="dim" data-field="pub_date" data-eid="${b.id}">${esc(b.pub_date||'')}</td>
       <td><span class="kind-tag k-${b.kind}">${KIND_LABEL[b.kind]||b.kind}</span></td>
       <td class="dim">${b.chunks}</td>
       <td class="dim">${(b.created_at||'').slice(0,10)}</td>`;
-    tr.onclick = () => select(b, tr);
+    tr.onclick = e => {
+      if (e.shiftKey && lastClickId != null) {
+        // shift 范围选（锚行 → 当前行）
+        const ids = viewRows.map(x => x.id);
+        const i0 = ids.indexOf(lastClickId), i1 = ids.indexOf(b.id);
+        if (i0 >= 0 && i1 >= 0) {
+          for (const id of ids.slice(Math.min(i0,i1), Math.max(i0,i1)+1)) multiSel.add(id);
+          syncBatchBar();
+        }
+      } else if (e.ctrlKey || e.metaKey) {
+        // ctrl/cmd 单切换（多选集）
+        multiSel.has(b.id) ? multiSel.delete(b.id) : multiSel.add(b.id);
+        lastClickId = b.id;
+        syncBatchBar();
+      } else {
+        // 普通点击：清多选，单选（既有序）
+        multiSel.clear();
+        document.querySelectorAll('#tbody tr.multi').forEach(x => x.classList.remove('multi'));
+        syncBatchBar();
+        select(b, tr);
+      }
+    };
     tr.draggable = true;
     tr.ondragstart = e => { e.dataTransfer.setData('text/entry-id', String(b.id)); e.dataTransfer.effectAllowed = 'copy'; };
+    // 行内编辑：可编辑单元格双击进编辑态
+    for (const td of tr.querySelectorAll('td[data-field]')) {
+      td.ondblclick = e => {
+        e.stopPropagation();
+        startCellEdit(parseInt(td.dataset.eid), td.dataset.field, td);
+      };
+    }
     tb.appendChild(tr);
   }
+  applyColVis();
+  syncBatchBar();
   const cv = $('covers'); cv.innerHTML = '';
   for (const b of rows) {
     const el = document.createElement('div');
@@ -209,6 +247,204 @@ function render() {
     cv.appendChild(el);
   }
 }
+
+/* ===== P2 列表编辑面（PoC-26）===== */
+
+/* 行内编辑：双击 title/creator/pub_date 单元格 → input → Enter 提交 */
+function startCellEdit(id, field, td) {
+  if (editingCell) commitCellEdit(true);
+  const book = books.find(x => x.id === id);
+  if (!book) return;
+  const raw = field === 'title' ? (book.title ?? disp(book))
+    : field === 'creator' ? creators(book)
+    : (book.pub_date || '');
+  const input = document.createElement('input');
+  input.className = 'cell-edit';
+  input.value = raw;
+  td.textContent = '';
+  td.appendChild(input);
+  input.focus();
+  input.select();
+  editingCell = { id, field, input, td };
+  input.onkeydown = e => {
+    e.stopPropagation();
+    if (e.key === 'Enter') commitCellEdit(true);
+    if (e.key === 'Escape') commitCellEdit(false);
+  };
+  input.onblur = () => { if (editingCell?.input === input) commitCellEdit(true); };
+}
+async function commitCellEdit(save) {
+  const ec = editingCell;
+  if (!ec) return;
+  editingCell = null;
+  const { id, field, input, td } = ec;
+  const val = input.value.trim();
+  input.remove();
+  if (!save) { render(); return; }
+  const book = books.find(x => x.id === id);
+  const patch = {};
+  if (field === 'title') patch.title = val;
+  else if (field === 'creator') {
+    // 作者 → creators JSON 数组（Zotero 形：逗号分隔转数组）
+    patch.creators = val ? JSON.stringify(val.split(/[,;，]/).map(s => s.trim()).filter(Boolean).map(name => ({ name }))) : '';
+  } else if (field === 'pub_date') patch.pub_date = val;
+  try {
+    const r = await fetch(`/api/entries/${id}`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    await load();
+    if (sel && sel.id === id) select(books.find(x => x.id === id) || sel, null);
+  } catch (err) {
+    alert(`保存失败：${err}`);
+    render();
+  }
+}
+
+/* 批量操作条：多选集激活时浮出 */
+function syncBatchBar() {
+  let bar = $('batch-bar');
+  if (!multiSel.size) {
+    if (bar) bar.remove();
+    document.body.classList.remove('batching');
+    return;
+  }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'batch-bar';
+    bar.innerHTML = `
+      <span class="b-count"></span>
+      <input class="b-tag" placeholder="标签（逗号分隔）">
+      <select class="b-col"><option value="">移入收藏夹…</option></select>
+      <button class="b-tag-go">打标</button>
+      <button class="b-col-go">归类</button>
+      <button class="b-del danger">🗑 删除</button>
+      <button class="b-x">✕</button>`;
+    $('list').prepend(bar);
+    bar.querySelector('.b-tag-go').onclick = async () => {
+      const raw = bar.querySelector('.b-tag').value.trim();
+      if (!raw) return;
+      const add = raw.split(/[,;，]/).map(s => s.trim()).filter(Boolean);
+      await batchRun({ add_tags: add });
+    };
+    bar.querySelector('.b-col-go').onclick = async () => {
+      const cid = parseInt(bar.querySelector('.b-col').value);
+      if (isNaN(cid)) return;
+      await batchRun({ add_collections: [cid] });
+    };
+    bar.querySelector('.b-del').onclick = async () => {
+      const n = multiSel.size;
+      if (!confirm(`删除 ${n} 条资料？（索引 + 条目删除，S3 留档保留）`)) return;
+      await batchRun({ delete: true });
+    };
+    bar.querySelector('.b-x').onclick = () => { multiSel.clear(); syncBatchBar(); render(); };
+  }
+  bar.querySelector('.b-count').textContent = `已选 ${multiSel.size} 项`;
+  const selEl = bar.querySelector('.b-col');
+  selEl.innerHTML = '<option value="">移入收藏夹…</option>' +
+    collections.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
+  document.body.classList.add('batching');
+}
+async function batchRun(body) {
+  const ids = [...multiSel];
+  try {
+    const r = await fetch('/api/entries/batch', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ids, ...body }),
+    });
+    const d = await r.json();
+    if (!r.ok || (d.failures && d.failures.length)) {
+      alert(`部分失败：\n${(d.failures||[]).join('\n')}`);
+    }
+    multiSel.clear();
+    await load();
+    if (sel && !books.find(x => x.id === sel.id)) { sel = null; $('detail').innerHTML = '<div class="placeholder">选择一条资料查看详情</div>'; }
+    else if (sel) select(books.find(x => x.id === sel.id), null);
+    syncBatchBar();
+  } catch (err) {
+    alert(`批量操作失败：${err}`);
+  }
+}
+
+/* 键盘导航：列表态 ↑↓ 移动、Enter 进详情/阅读、Del 删、空格多选 */
+document.addEventListener('keydown', e => {
+  if (document.body.classList.contains('reading')) return; // 阅读态已有翻页键
+  if (editingCell || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT'
+    || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'A' || e.target.tagName === 'BUTTON') return;
+  if (!viewRows.length) return;
+  const curIdx = viewRows.findIndex(b => b.id === sel?.id);
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const delta = e.key === 'ArrowDown' ? 1 : -1;
+    const idx = Math.max(0, Math.min(viewRows.length - 1, (curIdx < 0 ? 0 : curIdx) + delta));
+    const b = viewRows[idx];
+    const tr = document.querySelector(`#tbody tr[data-eid="${b.id}"]`);
+    select(b, tr);
+    tr?.scrollIntoView({ block: 'nearest' });
+  } else if (e.key === 'Enter' && sel) {
+    openReader(sel);
+  } else if ((e.key === 'Delete' || e.key === 'Backspace') && sel) {
+    if (!confirm(`删除「${disp(sel)}」？（索引 + 条目删除，S3 留档保留）`)) return;
+    batchRun({ delete: true, ids: [sel.id] }).then(() => { sel = null; });
+  } else if (e.key === ' ' && sel) {
+    e.preventDefault();
+    multiSel.has(sel.id) ? multiSel.delete(sel.id) : multiSel.add(sel.id);
+    syncBatchBar();
+    const tr = document.querySelector(`#tbody tr[data-eid="${sel.id}"]`);
+    tr?.classList.toggle('multi', multiSel.has(sel.id));
+  }
+});
+
+/* 列显隐：列头右键面板（localStorage 记忆） */
+const COL_FIELDS = [
+  { key: 'title', label: '标题' }, { key: 'creator', label: '作者' },
+  { key: 'pub_date', label: '年份' }, { key: 'kind', label: '类型' },
+  { key: 'chunks', label: '段落' }, { key: 'id', label: '入库' },
+];
+function colVis() {
+  try { return { ...{ title: true, creator: true, pub_date: true, kind: true, chunks: true, id: true }, ...JSON.parse(localStorage.getItem('rdg-colvis') || '{}') }; }
+  catch { return { title: true, creator: true, pub_date: true, kind: true, chunks: true, id: true }; }
+}
+function applyColVis() {
+  const vis = colVis();
+  for (const th of document.querySelectorAll('thead th[data-key]')) {
+    th.style.display = vis[th.dataset.key] === false ? 'none' : '';
+  }
+  for (const tr of document.querySelectorAll('#tbody tr')) {
+    // 与 thead 列序对齐：td 顺序固定同 thead
+    const tds = tr.querySelectorAll('td');
+    COL_FIELDS.forEach((c, i) => { if (tds[i]) tds[i].style.display = vis[c.key] === false ? 'none' : ''; });
+  }
+}
+document.querySelectorAll('thead th[data-key]').forEach(th => {
+  th.oncontextmenu = e => {
+    e.preventDefault();
+    let panel = document.getElementById('colvis-panel');
+    if (panel) { panel.remove(); return; }
+    panel = document.createElement('div');
+    panel.id = 'colvis-panel';
+    const vis = colVis();
+    panel.innerHTML = COL_FIELDS.map(c =>
+      `<label><input type="checkbox" data-k="${c.key}" ${vis[c.key] !== false ? 'checked' : ''}> ${c.label}</label>`).join('');
+    document.body.appendChild(panel);
+    const rect = th.getBoundingClientRect();
+    panel.style.left = Math.min(rect.left, window.innerWidth - 180) + 'px';
+    panel.style.top = rect.bottom + 4 + 'px';
+    for (const cb of panel.querySelectorAll('input')) {
+      cb.onchange = () => {
+        const v = colVis();
+        v[cb.dataset.k] = cb.checked;
+        localStorage.setItem('rdg-colvis', JSON.stringify(v));
+        applyColVis();
+      };
+    }
+    setTimeout(() => document.addEventListener('click', function h(ev) {
+      if (!panel.contains(ev.target)) { panel.remove(); document.removeEventListener('click', h); }
+    }), 0);
+  };
+});
+applyColVis();
 function select(b, tr) {
   sel = b;
   document.querySelectorAll('#tbody tr').forEach(x=>x.classList.remove('on'));
