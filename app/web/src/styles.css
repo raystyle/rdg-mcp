@@ -171,18 +171,23 @@
   .k-pdf { color: #ff7b72; } .k-ebook { color: var(--gold); }
   .k-text { color: var(--green); } .k-html { color: #b392f0; }
   .k-image { color: #79c0ff; } .k-unsupported { color: var(--faint); }
-  /* 封面模式 */
+  /* 封面模式（PoC-30 修：三层钳制全量 + aspect-ratio 兜底） */
   .covers {
     display: none; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
     gap: 16px; padding: 16px;
+    /* 长内容网格 item 钳制（PoC-26 判例第三层兜底前移到容器） */
+    min-height: 0; min-width: 0; align-content: start;
   }
   body.cover #covers { display: grid; }
   body.cover table { display: none; }
-  /* 面板显式高（grid item 高度钉死——内容滚动不吃轨道） */
-  body.cover #list { overflow-y: auto; height: calc(100vh - 48px); }
+  body.cover #list {
+    overflow-y: auto; height: calc(100vh - 48px);
+    min-height: 0; min-width: 0;   /* grid item 钳制第一层 */
+  }
   .book {
     background: var(--panel); border-radius: 8px; padding: 10px;
     cursor: pointer; transition: transform .12s;
+    min-width: 0; min-height: 0;   /* 第二层：book 不吃 grid 轨道 */
   }
   .book:hover { transform: translateY(-2px); background: var(--hover); }
   .cover {
@@ -191,6 +196,7 @@
     font-size: 44px; font-weight: 700; color: rgba(255,255,255,.85);
     text-shadow: 0 2px 8px rgba(0,0,0,.55); overflow: hidden;
     position: relative;
+    flex: none;  /* 封面自身不吃 book 的 flex/blocked 尺寸 */
   }
   /* 生成型封面（书形排版——真封面图后置） */
   .cover.gen {
@@ -203,8 +209,8 @@
     background: linear-gradient(90deg, rgba(0,0,0,.42), rgba(255,255,255,.16) 55%, rgba(0,0,0,.18));
   }
   .cover.gen .cover-inner {
-    flex: 1; display: flex; flex-direction: column; justify-content: center;
-    padding: 14px 12px 8px 16px; min-height: 0;
+    flex: 1 1 0; display: flex; flex-direction: column; justify-content: center;
+    padding: 14px 12px 8px 16px; min-height: 0; overflow: hidden;
   }
   .cover.gen .ct {
     font-size: 13.5px; font-weight: 700; line-height: 1.45; color: #fff;
@@ -215,9 +221,11 @@
   .cover.gen .ca {
     margin-top: 8px; font-size: 9.5px; color: rgba(255,255,255,.75);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    flex: none;
   }
   .cover.gen .cb {
-    align-self: flex-start; margin: 0 0 8px 16px; font-size: 8px; font-weight: 700;
+    position: absolute; left: 12px; bottom: 10px;  /* 绝对定位——不再参与 flex 分配 */
+    font-size: 8px; font-weight: 700;
     letter-spacing: 1px; color: rgba(255,255,255,.9);
     padding: 2px 7px; border-radius: 3px;
     background: rgba(0,0,0,.28); border: 1px solid rgba(255,255,255,.14);
