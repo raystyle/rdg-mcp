@@ -1,4 +1,5 @@
 pub mod app;
+pub mod bearer_auth;
 pub mod controllers;
 pub mod data;
 pub mod dtos;

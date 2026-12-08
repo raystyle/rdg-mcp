@@ -122,7 +122,23 @@ impl Hooks for App {
             rmcp::transport::streamable_http_server::session::local::LocalSessionManager::default().into(),
             mcp_config,
         );
-        Ok(router.nest_service("/mcp", mcp_service))
+        let router = router.nest_service("/mcp", mcp_service);
+        // 段2（owner 2026-12-08 裁）：源头 bearer 认证。RDG_API_KEY 非空 →
+        // /mcp 与 /api/* 需 `Authorization: Bearer <key>`；空/未设 → 透传
+        // （旧部署与 dev 行为不变）。/_health、/_ping、/api/auth/* 不覆盖。
+        let key = crate::bearer_auth::key_from_env(std::env::var(crate::bearer_auth::ENV_KEY).ok());
+        if key.is_some() {
+            tracing::info!(
+                "RDG_API_KEY set: bearer auth enforced on /mcp and /api/* \
+                 (exempt: /_health, /_ping, /api/auth/*)"
+            );
+        } else {
+            tracing::info!("RDG_API_KEY unset/empty: bearer middleware is pass-through");
+        }
+        Ok(router.layer(axum::middleware::from_fn_with_state(
+            key,
+            crate::bearer_auth::guard,
+        )))
     }
     async fn connect_workers(ctx: &AppContext, queue: &Queue) -> Result<()> {
         queue.register(DownloadWorker::build(ctx)).await?;

@@ -8,12 +8,18 @@ services:
     image: rdg-mcp:prod
     container_name: rdg-mcp-prod
     ports:
-      - "8791:5150" # 生产位：ccoe 裁定段 8790-8799 第二口
+      # 段1 过渡（owner 2026-12-08 裁）：tailnet-only 绑定，止血裸数据面。
+      # 前提：tailscaled active 且 tailscale0=100.64.0.4；未就绪时 docker-proxy
+      # 绑不上会导致容器创建期失败——回滚见 backups/docker-compose.yml.preauth-20261208。
+      - "100.64.0.4:8791:5150"
     environment:
       - BINDING=0.0.0.0
       - RUST_LOG=info
     env_file:
       - env.prod
+      # 段2（owner 2026-12-08 裁）：RDG_API_KEY 走 env_file 引入，值不入
+      # compose 明文/不入仓；文件 0600、目录 0700。值为空/未设 = 不加认证。
+      - /home/ray/srv/rdg-mcp/.secrets/rdg_api_key.env
     # 判例：容器内 lan-linux 解析继承宿主 /etc/hosts 的 127.0.1.1 →
     # 自身回环，OTLP 导出连不上本机 OpenObserve——钉到 host-gateway
     extra_hosts:
