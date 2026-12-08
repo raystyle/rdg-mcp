@@ -677,15 +677,9 @@ async function openReader(b) {
   const isPdf = /\.pdf$/i.test(b.filename);
   const isFoliate = FOLIATE_EXTS.test(b.filename);
 
-  // PDF：浏览器原生 pdf.js 查看器（iframe）
-  if (isPdf) {
-    foliateTeardown();
-    setReaderMode('pdf');
-    $('r-iframe').src = `/api/raw/${encodeURIComponent(b.filename)}`;
-    return;
-  }
-  // EPUB/MOBI/FB2/CBZ：foliate-js 真排版渲染
-  if (isFoliate) {
+  // PDF（PoC-31）：foliate-js PDF 渲染器（pdf.js 内核）——划词
+  // 标注/位置记忆/TOC 与 EPUB 同一套 API（getCFI fake CFI 兜底）
+  if (isPdf || isFoliate) {
     foliateTeardown();
     setReaderMode('foliate');
     const host = $('r-foliate');
