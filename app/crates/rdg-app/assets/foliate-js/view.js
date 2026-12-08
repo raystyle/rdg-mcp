@@ -438,7 +438,9 @@ export class View extends HTMLElement {
             return this.book.resolveCFI(cfi)
         else {
             const parts = CFI.parse(cfi)
-            const index = CFI.fake.toIndex((parts.parent ?? parts).shift())
+            // fake CFI：toIndex 取数组尾 part（/6/{2(i+1)} 的尾即节索引）；
+            // 上游把 shift() 掉的单 part 传入是错的（at(-1) 对单对象 undefined）
+            const index = CFI.fake.toIndex(parts.parent ?? parts)
             const anchor = doc => CFI.toRange(doc, parts)
             return { index, anchor }
         }
