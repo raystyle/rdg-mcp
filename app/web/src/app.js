@@ -766,22 +766,36 @@ async function openReader(b) {
           };
         annBar.querySelector('.anno-x').onclick = hideAnnBar;
       };
-      // 划词捕获：内容 doc pointerup → CFI → 新建弹层
+      // 划词捕获：内容 doc pointerup → CFI → 新建弹层。
+      // 双事件兜底（pointerup + selectionchange 终态）——部分引擎
+      // textLayer 上 pointerup 后选区尚未终态（isCollapsed 误真），
+      // selectionchange 在选区真终态后再补一次触发
+      const tryAnnotate = (doc, index) => {
+        const sel = doc.getSelection();
+        if (!sel || sel.isCollapsed) return false;
+        const text = sel.toString();
+        if (!text.trim()) return false;
+        const range = sel.getRangeAt(0);
+        let cfi;
+        try {
+          cfi = isPdfBook ? cfiForSave(index, range) : foliateView.getCFI(index, range);
+        } catch { return false; /* 选区跨界等异常静默 */ }
+        if (isPdfBook) lastSelRange = range; // 选色后直绘
+        showAnnBar('new', cfi, text);
+        return true;
+      };
       foliateView.addEventListener('load', ({ detail: { doc, index } }) => {
         doc.addEventListener('pointerup', () => {
-          setTimeout(() => {
-            const sel = doc.getSelection();
-            if (!sel || sel.isCollapsed) return;
-            const text = sel.toString();
-            if (!text.trim()) return;
-            const range = sel.getRangeAt(0);
-            let cfi;
-            try {
-              cfi = isPdfBook ? cfiForSave(index, range) : foliateView.getCFI(index, range);
-            } catch { return; /* 选区跨界等异常静默 */ }
-            if (isPdfBook) lastSelRange = range; // 选色后直绘
-            showAnnBar('new', cfi, text);
-          }, 10);
+          setTimeout(() => tryAnnotate(doc, index), 10);
+        });
+        // 兜底：选区终态晚于 pointerup 的引擎
+        let selTimer = null;
+        doc.addEventListener('selectionchange', () => {
+          clearTimeout(selTimer);
+          selTimer = setTimeout(() => {
+            if (annBar) return; // 已展示不重复弹
+            tryAnnotate(doc, index);
+          }, 250);
         });
       });
       // 点既有高亮 → 编辑弹层（改色/删）
