@@ -95,12 +95,13 @@ export class FixedLayout extends HTMLElement {
                 const doc = iframe.contentDocument
                 this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
                 // overlayer 挂载链（view.js #createOverlayer 期待——补
-                // FixedLayout 缺失的派发；attach 存 frame 供 getContents）
+                // FixedLayout 缺失的派发；attach 挂 frame + svg 进内容 doc）
                 this.dispatchEvent(new CustomEvent('create-overlayer', {
                     detail: {
                         doc, index,
                         attach: overlayer => {
                             iframe.overlayer = overlayer
+                            doc.documentElement.append(overlayer.element)
                         },
                     },
                 }))
