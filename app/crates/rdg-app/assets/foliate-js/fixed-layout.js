@@ -81,6 +81,8 @@ export class FixedLayout extends HTMLElement {
             display: 'none',
             overflow: 'hidden',
         })
+        // section index 随 frame 存 dataset（getContents 补 TODO 用）
+        if (index != null) iframe.dataset.sectionIndex = index
         // `allow-scripts` is needed for events because of WebKit bug
         // https://bugs.webkit.org/show_bug.cgi?id=218086
         iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts')
@@ -92,6 +94,16 @@ export class FixedLayout extends HTMLElement {
             iframe.addEventListener('load', () => {
                 const doc = iframe.contentDocument
                 this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
+                // overlayer 挂载链（view.js #createOverlayer 期待——补
+                // FixedLayout 缺失的派发；attach 存 frame 供 getContents）
+                this.dispatchEvent(new CustomEvent('create-overlayer', {
+                    detail: {
+                        doc, index,
+                        attach: overlayer => {
+                            iframe.overlayer = overlayer
+                        },
+                    },
+                }))
                 const { width, height } = getViewport(doc, this.defaultViewport)
                 resolve({
                     element, iframe,
@@ -308,7 +320,9 @@ export class FixedLayout extends HTMLElement {
     getContents() {
         return Array.from(this.#root.querySelectorAll('iframe'), frame => ({
             doc: frame.contentDocument,
-            // TODO: index, overlayer
+            index: frame.dataset.sectionIndex != null
+                ? Number(frame.dataset.sectionIndex) : null,
+            overlayer: frame.overlayer ?? null,
         }))
     }
     destroy() {
