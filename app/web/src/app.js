@@ -718,26 +718,49 @@ async function openReader(b) {
       // ===== 划词标注（PoC-25：Zotero 形高亮——唯一必追平的人类交互面） =====
       const { Overlayer } = await import(/* @vite-ignore */ '/foliate/overlayer.js');
       const ANN_COLORS = { yellow: '#ffd54f', green: '#81c784', red: '#e57373' };
+      // PDF（fxl）判例：fake-CFI range 解析在 PDF iframe DOM 上不稳
+      // （epubcfi partsToNode 对 head/style 节点结构的 destructure 炸）——
+      // 绘制路径绕 CFI：当前页选区直接画（绘制回调面），锚点落库用页级
+      // CFI + 引文文本（重开时跳到页，不重绘高亮——v1 语义）
+      const isPdfBook = isPdf;
+      const drawRangeNow = (range, color) => {
+        try {
+          const c = foliateView.renderer.getContents().find(x => x.overlayer);
+          c?.overlayer?.add?.(String(Math.random()), range,
+            Overlayer.highlight, { color: ANN_COLORS[color] || ANN_COLORS.yellow });
+        } catch { /* 绘制失败不阻塞保存 */ }
+      };
+      const cfiForSave = (index, range) => {
+        if (!isPdfBook) return foliateView.getCFI(index, range);
+        // PDF：页级锚（跳转用）+ range 引文已由调用方存 text
+        try { return foliateView.getCFI(index, null); }
+        catch { return `epubcfi(/6/${(index + 1) * 2})`; }
+      };
       // 高亮绘制回调（addAnnotation → draw-annotation 事件 → draw）
       foliateView.addEventListener('draw-annotation', ({ detail: { draw, annotation } }) => {
         draw(Overlayer.highlight, { color: ANN_COLORS[annotation.color] || ANN_COLORS.yellow });
       });
       // 既有标注重绘（open 时拉全量 + 节切换时重放该节——
-      // addAnnotation 对未加载节静默跳过，create-overlay 兜）
+      // addAnnotation 对未加载节静默跳过，create-overlay 兜）。
+      // PDF 形页级锚重放会失败（无 range）——只对 EPUB 走 addAnnotation，
+      // PDF 标注在详情/后续面板以列表形呈现（v1）
       const annRes = await fetch(`/api/entries/${b.id}/annotations`);
       let savedAnns = [];
       if (annRes.ok) {
         savedAnns = (await annRes.json()).annotations || [];
-        for (const a of savedAnns)
-          foliateView.addAnnotation({ value: a.cfi, color: a.color });
+        if (!isPdfBook)
+          for (const a of savedAnns)
+            foliateView.addAnnotation({ value: a.cfi, color: a.color });
       }
-      foliateView.addEventListener('create-overlay', () => {
-        for (const a of savedAnns)
-          foliateView.addAnnotation({ value: a.cfi, color: a.color });
-      });
+      if (!isPdfBook)
+        foliateView.addEventListener('create-overlay', () => {
+          for (const a of savedAnns)
+            foliateView.addAnnotation({ value: a.cfi, color: a.color });
+        });
       // 标注弹层（顶栏下浮条——v1 不做选区贴位）
       let annBar = null;
       const hideAnnBar = () => { if (annBar) { annBar.remove(); annBar = null; } };
+      let lastSelRange = null; // 划词的当前选区 range（PDF 选色直绘用）
       const showAnnBar = (mode, cfi, text) => {
         hideAnnBar();
         annBar = document.createElement('div');
@@ -756,8 +779,13 @@ async function openReader(b) {
               method: 'POST', headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ cfi, text, color }),
             });
-            foliateView.deleteAnnotation({ value: cfi });
-            foliateView.addAnnotation({ value: cfi, color });
+            if (isPdfBook && lastSelRange) {
+              drawRangeNow(lastSelRange, color);
+              lastSelRange = null;
+            } else {
+              foliateView.deleteAnnotation({ value: cfi });
+              foliateView.addAnnotation({ value: cfi, color });
+            }
             hideAnnBar();
           };
         const del = annBar.querySelector('.anno-del');
@@ -778,10 +806,13 @@ async function openReader(b) {
             if (!sel || sel.isCollapsed) return;
             const text = sel.toString();
             if (!text.trim()) return;
+            const range = sel.getRangeAt(0);
+            let cfi;
             try {
-              const cfi = foliateView.getCFI(index, sel.getRangeAt(0));
-              showAnnBar('new', cfi, text);
-            } catch { /* 选区跨界等异常静默 */ }
+              cfi = isPdfBook ? cfiForSave(index, range) : foliateView.getCFI(index, range);
+            } catch { return; /* 选区跨界等异常静默 */ }
+            if (isPdfBook) lastSelRange = range; // 选色后直绘
+            showAnnBar('new', cfi, text);
           }, 10);
         });
       });
