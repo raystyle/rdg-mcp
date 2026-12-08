@@ -566,6 +566,14 @@ function setView(v) {
   $('vt-cover').classList.toggle('on', v === 'cover');
   $('vt-list').classList.toggle('on', v !== 'cover');
   $('list').scrollTop = 0; // 视图切换回顶（前态滚动残留显空白/错位）
+  pinBodyGrid();
+}
+
+/* servo 系引擎判例：body 加/切 class 触发样式重算 bug——computed
+   display 从 grid 翻成 flex（无任何规则指使），三栏布局炸成流式。
+   inline 断言 display:grid 兜底（真浏览器幂等无害）。 */
+function pinBodyGrid() {
+  document.body.style.display = 'grid';
 }
 
 /* 顶栏检索 */
@@ -604,6 +612,7 @@ function applyCols() {
   document.body.style.setProperty('--col-detail', (s.detail || 340) + 'px');
   document.body.classList.toggle('no-left', !!s.hideLeft);
   document.body.classList.toggle('no-detail', !!s.hideDetail);
+  pinBodyGrid();
 }
 function saveCols(patch) {
   localStorage.setItem('rdg-cols', JSON.stringify({ ...colState(), ...patch }));
