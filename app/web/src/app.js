@@ -683,9 +683,12 @@ async function openReader(b) {
     foliateTeardown();
     setReaderMode('foliate');
     const host = $('r-foliate');
-    host.innerHTML = '<div style="color:var(--dim);font-style:italic;padding:40px">加载中…</div>';
+    host.innerHTML = '<div class="r-loading" id="r-loading"><span class="r-loading-bar"></span>加载中…</div>';
     try {
-      const { createTOCView } = await import(/* @vite-ignore */ '/foliate/ui/tree.js');
+      const [{ createTOCView }, { Overlayer }] = await Promise.all([
+        import(/* @vite-ignore */ '/foliate/ui/tree.js'),
+        import(/* @vite-ignore */ '/foliate/overlayer.js'),
+      ]);
       await import(/* @vite-ignore */ '/foliate/view.js');
       // 阅读器骨架：TOC 侧栏 + foliate 视图
       host.innerHTML = `
@@ -695,34 +698,16 @@ async function openReader(b) {
       foliateView.style.flex = '1';
       foliateView.style.minHeight = '0';
       $('r-main').appendChild(foliateView);
-      await foliateView.open(`/api/raw/${encodeURIComponent(b.filename)}`);
-      // 位置记忆：有锚点恢复，无锚点从正文起（open → init 判例）
-      await foliateView.init({ lastLocation: b.last_location || undefined, showTextStart: !b.last_location });
-      const tip = host.querySelector('div[style*="italic"]');
-      if (tip) tip.remove();
-      // TOC 侧栏（vendored foliate ui/tree.js——ARIA 树形 + goTo 跳章）
-      const tocHost = $('r-toc');
-      if (foliateView.book?.toc?.length) {
-        // createTOCView 返回 { element, setCurrentHref }——挂 .element
-        tocUI = createTOCView(foliateView.book.toc, href => {
-          foliateView.goTo(href).then(() => tocHost.classList.remove('open'));
-        });
-        tocHost.replaceChildren(tocUI.element);
-      } else {
-        tocHost.textContent = '（无目录）';
-      }
-      if (!$('r-toc-btn'))
-        $('r-bar').insertAdjacentHTML('beforeend',
-          '<button id="r-toc-btn" title="目录">☰</button>');
-      $('r-toc-btn').onclick = () => tocHost.classList.toggle('open');
-      // ===== 划词标注（PoC-25：Zotero 形高亮——唯一必追平的人类交互面） =====
-      const { Overlayer } = await import(/* @vite-ignore */ '/foliate/overlayer.js');
+      // ===== 划词标注（PoC-25/31：Zotero 形高亮）=====
+      // 判例：load/relocate/draw-annotation 监听必须在 open() 之前注册
+      // ——init 触发首页渲染，首页 load 事件先于 await 后的注册发完，
+      // 首页划词无反应的根因（PoC-31 修）
       const ANN_COLORS = { yellow: '#ffd54f', green: '#81c784', red: '#e57373' };
+      const isPdfBook = isPdf;
       // PDF（fxl）判例：fake-CFI range 解析在 PDF iframe DOM 上不稳
       // （epubcfi partsToNode 对 head/style 节点结构的 destructure 炸）——
       // 绘制路径绕 CFI：当前页选区直接画（绘制回调面），锚点落库用页级
       // CFI + 引文文本（重开时跳到页，不重绘高亮——v1 语义）
-      const isPdfBook = isPdf;
       const drawRangeNow = (range, color) => {
         try {
           const c = foliateView.renderer.getContents().find(x => x.overlayer);
@@ -740,23 +725,6 @@ async function openReader(b) {
       foliateView.addEventListener('draw-annotation', ({ detail: { draw, annotation } }) => {
         draw(Overlayer.highlight, { color: ANN_COLORS[annotation.color] || ANN_COLORS.yellow });
       });
-      // 既有标注重绘（open 时拉全量 + 节切换时重放该节——
-      // addAnnotation 对未加载节静默跳过，create-overlay 兜）。
-      // PDF 形页级锚重放会失败（无 range）——只对 EPUB 走 addAnnotation，
-      // PDF 标注在详情/后续面板以列表形呈现（v1）
-      const annRes = await fetch(`/api/entries/${b.id}/annotations`);
-      let savedAnns = [];
-      if (annRes.ok) {
-        savedAnns = (await annRes.json()).annotations || [];
-        if (!isPdfBook)
-          for (const a of savedAnns)
-            foliateView.addAnnotation({ value: a.cfi, color: a.color });
-      }
-      if (!isPdfBook)
-        foliateView.addEventListener('create-overlay', () => {
-          for (const a of savedAnns)
-            foliateView.addAnnotation({ value: a.cfi, color: a.color });
-        });
       // 标注弹层（顶栏下浮条——v1 不做选区贴位）
       let annBar = null;
       const hideAnnBar = () => { if (annBar) { annBar.remove(); annBar = null; } };
@@ -826,8 +794,12 @@ async function openReader(b) {
       // 位置记忆：relocate 防抖存 CFI
       let locTimer = null;
       foliateView.addEventListener('relocate', e => {
-        const { section, size, cfi } = e.detail || {};
-        if (size) $('pg-info').textContent = `${Math.round(section.current / size * 100)}%`;
+        const { section, size, cfi, tocItem } = e.detail || {};
+        // 页级进度：当前页/总页（fxl 每页一 section；EPUB 显示章进度）
+        if (size && section)
+          $('pg-info').textContent = isPdfBook
+            ? `第 ${section.current + 1} / ${size} 页`
+            : `${Math.round(section.current / size * 100)}%`;
         if (e.detail?.tocItem?.href && tocUI?.setCurrentHref) tocUI.setCurrentHref(e.detail.tocItem.href);
         if (cfi && b.id) {
           clearTimeout(locTimer);
@@ -839,6 +811,41 @@ async function openReader(b) {
           }, 800);
         }
       });
+      // ===== open：监听器全前置后开书（判例：load 事件先于注册即丢）=====
+      await foliateView.open(`/api/raw/${encodeURIComponent(b.filename)}`);
+      // 既有标注拉取（EPUB 走 addAnnotation 重绘链；PDF v1 不重绘）
+      const annRes = await fetch(`/api/entries/${b.id}/annotations`);
+      let savedAnns = [];
+      if (annRes.ok) {
+        savedAnns = (await annRes.json()).annotations || [];
+        if (!isPdfBook)
+          for (const a of savedAnns)
+            foliateView.addAnnotation({ value: a.cfi, color: a.color });
+      }
+      if (!isPdfBook)
+        foliateView.addEventListener('create-overlay', () => {
+          for (const a of savedAnns)
+            foliateView.addAnnotation({ value: a.cfi, color: a.color });
+        });
+      // 位置记忆：有锚点恢复，无锚点从正文起（open → init 判例）
+      await foliateView.init({ lastLocation: b.last_location || undefined, showTextStart: !b.last_location });
+      const tip = host.querySelector('#r-loading');
+      if (tip) tip.remove();
+      // TOC 侧栏（vendored foliate ui/tree.js——ARIA 树形 + goTo 跳章）
+      const tocHost = $('r-toc');
+      if (foliateView.book?.toc?.length) {
+        // createTOCView 返回 { element, setCurrentHref }——挂 .element
+        tocUI = createTOCView(foliateView.book.toc, href => {
+          foliateView.goTo(href).then(() => tocHost.classList.remove('open'));
+        });
+        tocHost.replaceChildren(tocUI.element);
+      } else {
+        tocHost.textContent = '（无目录）';
+      }
+      if (!$('r-toc-btn'))
+        $('r-bar').insertAdjacentHTML('beforeend',
+          '<button id="r-toc-btn" title="目录">☰</button>');
+      $('r-toc-btn').onclick = () => tocHost.classList.toggle('open');
     } catch (err) {
       host.innerHTML = `<div style="color:var(--dim);padding:40px">渲染失败：${esc(String(err))}</div>`;
     }
