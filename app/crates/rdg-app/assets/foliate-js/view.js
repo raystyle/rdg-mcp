@@ -438,9 +438,12 @@ export class View extends HTMLElement {
             return this.book.resolveCFI(cfi)
         else {
             const parts = CFI.parse(cfi)
-            // fake CFI：toIndex 取数组尾 part（/6/{2(i+1)} 的尾即节索引）；
-            // 上游把 shift() 掉的单 part 传入是错的（at(-1) 对单对象 undefined）
-            const index = CFI.fake.toIndex(parts.parent ?? parts)
+            // fake CFI（PDF/fxl）：节索引在第一 indir 段尾——
+            // 无逗号形 parts 是扁平 [6,2]；range 形 parent 是
+            // 段数组 [[6,2],[4,4]]（! 分段），取 [0] 再 at(-1)
+            const head = parts.parent ?? parts
+            const firstSeg = Array.isArray(head[0]) ? head[0] : head
+            const index = CFI.fake.toIndex(firstSeg)
             const anchor = doc => CFI.toRange(doc, parts)
             return { index, anchor }
         }
