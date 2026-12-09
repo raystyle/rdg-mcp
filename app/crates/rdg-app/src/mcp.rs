@@ -1108,14 +1108,16 @@ impl ServerHandler for McpServer {
         request: rmcp::model::ReadResourceRequestParams,
         _context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
-        // uri 形 rdg://doc/<filename>——按 s3_key（ingest/<filename>）取
+        // uri 形 rdg://doc/<filename>——按 s3_key（ingest/<filename>）取。
+        // 文本类直读；二进制（pdf/epub/office）走提取面（与 ingest 同
+        // 引擎——读到的与索引同源）
         let filename = request
             .uri
             .trim_start_matches("rdg://doc/")
             .to_string();
         let key = format!("ingest/{filename}");
         let request_uri = request.uri.clone();
-        let text: String = self
+        let bytes: Vec<u8> = self
             .ctx
             .storage
             .download(std::path::Path::new(&key))
@@ -1123,8 +1125,10 @@ impl ServerHandler for McpServer {
             .map_err(|e| {
                 rmcp::ErrorData::invalid_params(format!("read {key}: {e}"), None)
             })?;
-        // PDF 留档是二进制——文本类直读；pdf 读书走提取面
-        //（search_content 命中 chunk）。二进制 lossy 由 String TryFrom 兜。
+        let text = match rdg_core::extract::extract_text(&filename, "", &bytes) {
+            Some(t) => t,
+            None => String::from_utf8_lossy(&bytes).into_owned(),
+        };
         Ok(rmcp::model::ReadResourceResponse::Complete(
             rmcp::model::ReadResourceResult::new(vec![
                 rmcp::model::ResourceContents::text(text, request_uri)
