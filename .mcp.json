@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "rdg": {
+    "rdg-mcp": {
       "type": "streamableHttp",
       "url": "http://rdg.ts.d3fend.cn/mcp"
     }
